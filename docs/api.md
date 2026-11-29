@@ -125,3 +125,11 @@ outside the reads above before a request is made.
 - **The session lives in the tab.** `sessionStorage` is per tab: a new tab or
   a restarted browser is signed out, so the capture reads the session from
   the tab that signed in.
+- **The token is taken on a signed-in page only.** After the access code
+  the page sets the session's token and may pass through other pages (the
+  terms, an account choice) before the calendar. The capture waits for a
+  signed-in page (`/calendar`, `/todays`, `/results`, `/docs-and-images`),
+  and there makes the account read once the page's way. `auth login` prints
+  that page and that read's status when its own check from outside the page
+  is refused, which tells an outside refusal from a session not yet whole.
+  The first real sign-in with v0.1.0 had its outside check refused (403).

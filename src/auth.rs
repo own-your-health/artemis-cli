@@ -153,7 +153,14 @@ pub fn login(
     } else {
         browser_session(profile, &address, cmd.browser.fresh_profile, env.hermetic, quiet)?
     };
-    let session = keep_session(&store, &key, &address.origin, &raw, cmd.session_stdin)?;
+    let session = keep_session(&store, &key, &address.origin, &raw, cmd.session_stdin).inspect_err(|e| {
+        if let (false, Some(note)) = (quiet, capture_note(&raw)) {
+            eprintln!(
+                "the session was {note}; artemis's check answered exit {}",
+                e.exit_code()
+            );
+        }
+    })?;
     if !quiet {
         eprintln!(
             "portal session stored for profile `{profile}` ({}){}",
@@ -180,12 +187,47 @@ pub fn login(
 /// What the capture reads from the tab once the page is signed in: the
 /// token, the database id and the patient the page keeps, as one JSON text.
 /// Nothing while the page is still on its sign-in steps.
-const STORAGE_EXPRESSION: &str = "(() => { const t = sessionStorage.getItem('jwtToken'); \
-     const d = sessionStorage.getItem('dbId'); \
-     if (!t || !d || t === 'null') return null; \
-     const p = location.pathname; \
-     if (['/', '/login', '/receiving-options', '/validate', '/login-help'].includes(p)) return null; \
-     return JSON.stringify({ t: t, d: d, p: sessionStorage.getItem('patientData') }); })()";
+/// The pages a signed-in patient lands on. The session is taken only on
+/// one of them: on the way there the page passes through others (the
+/// access code, the terms, an account choice) whose token is not yet the
+/// session's.
+const SIGNED_IN_PAGES: &str = "['/calendar', '/todays', '/results', '/docs-and-images']";
+
+/// Read in the tab once it shows a signed-in page: the session, the page it
+/// was taken on (`at`), and the status the page's own read of the account
+/// answered (`inpage`; `-1` when it could not be sent). The read is the one
+/// `auth login` checks with, made the page's way, so a refusal from outside
+/// the page can be told from a session that was not yet whole.
+fn storage_expression() -> String {
+    format!(
+        "(() => {{ const at = location.pathname; \
+         if (!{SIGNED_IN_PAGES}.includes(at)) return null; \
+         const t = sessionStorage.getItem('jwtToken'); \
+         const d = sessionStorage.getItem('dbId'); \
+         if (!t || !d || t === 'null') return null; \
+         let inpage = -1; \
+         try {{ const x = new XMLHttpRequest(); \
+           x.open('POST', '/portal/{pref}', false); \
+           x.setRequestHeader('content-type', 'application/json'); \
+           x.setRequestHeader('authorization', 'Bearer ' + t); \
+           x.setRequestHeader('dbid', d); \
+           x.setRequestHeader('appversion', '{ver}'); \
+           x.setRequestHeader('screenname', 'calendar'); \
+           x.send('{{}}'); inpage = x.status; }} catch (e) {{}} \
+         return JSON.stringify({{ t: t, d: d, p: sessionStorage.getItem('patientData'), at: at, inpage: inpage }}); }})()",
+        pref = portal::PREFERENCE.path,
+        ver = portal::APP_VERSION,
+    )
+}
+
+/// What the capture says about where it took the session: the page and the
+/// status of the page's own read. Neither is a secret.
+pub fn capture_note(raw: &Secret) -> Option<String> {
+    let v: Value = serde_json::from_str(raw.expose()).ok()?;
+    let at = v.get("at")?.as_str()?;
+    let inpage = v.get("inpage")?.as_i64()?;
+    Some(format!("taken on {at}, where the page's own read answered {inpage}"))
+}
 
 /// The session the portal's page keeps, from a Chrome window: the owner (or
 /// an agent on the window's DevTools port) signs in on the portal's page.
@@ -209,7 +251,7 @@ fn browser_session(
         .unwrap_or_default();
     let rule = HostRule::exact(&host).map_err(CliError::from)?;
     let capture = Capture::new("portal session", rule)
-        .expression(STORAGE_EXPRESSION)
+        .expression(storage_expression())
         .hint("sign in on the portal's page with the password and the access code; the window closes once the portal shows your calendar");
     let launch = Launch::new(BIN)
         .url(format!("{}/", address.origin))
@@ -542,6 +584,19 @@ mod tests {
             b(claims.to_string().as_bytes()),
             b(b"sig")
         )
+    }
+
+    #[test]
+    fn the_capture_says_where_it_took_the_session() {
+        let raw = Secret::new(r#"{"t":"a.b.c","d":"1","p":null,"at":"/calendar","inpage":200}"#);
+        assert_eq!(
+            capture_note(&raw).as_deref(),
+            Some("taken on /calendar, where the page's own read answered 200")
+        );
+        assert_eq!(capture_note(&Secret::new(r#"{"t":"a.b.c","d":"1"}"#)), None);
+        let e = storage_expression();
+        assert!(e.contains("'/calendar'") && e.contains("/portal/patient/getPatientPreference"));
+        assert!(!e.contains("'/validate'"));
     }
 
     #[test]
