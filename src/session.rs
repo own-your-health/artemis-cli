@@ -22,7 +22,7 @@ use std::path::PathBuf;
 
 use pk_cli_auth::vault::{self, Vault};
 use pk_cli_config::profile::ProfileName;
-use pk_cli_core::{CliError, Reason};
+use pk_cli_core::{output, CliError, Reason};
 use pk_cli_secrets::{CredentialStore, Secret};
 use serde::{Deserialize, Serialize};
 
@@ -151,6 +151,38 @@ impl SessionStore {
         Ok(SessionStore { vault })
     }
 
+    /// `auth key`: read the vault's key once, report it, and give the exit
+    /// code.
+    pub fn check_key(&self, args: &pk_cli_auth::KeyArgs, json: bool) -> Result<i32, CliError> {
+        let (check, failure) = self.key_report(args)?;
+        let Some(failure) = failure else {
+            return Ok(check.emit(json));
+        };
+        if json {
+            let mut dto = check.to_json();
+            dto["error"] = failure.to_json()["error"].clone();
+            output::json(&dto);
+        } else {
+            check.render();
+        }
+        Ok(output::fail(&failure, false))
+    }
+
+    /// The `auth key` report, and the failure to give in its place when the
+    /// key cannot be used: artemis's own remedy, as every other vault read
+    /// gives. `None` when the report's own failure (or none) stands.
+    pub fn key_report(
+        &self,
+        args: &pk_cli_auth::KeyArgs,
+    ) -> Result<(pk_cli_auth::KeyCheck, Option<CliError>), CliError> {
+        let check = self.vault.check_key(args)?;
+        let failure = check
+            .failure()
+            .filter(|f| f.remedy() == Some(vault::REMEDY_CLEAR))
+            .map(|f| f.clone().with_remedy(clear_remedy()));
+        Ok((check, failure))
+    }
+
     /// A store over `vault`: the tests' in-memory one.
     pub fn with_vault(vault: Vault) -> SessionStore {
         SessionStore { vault }
@@ -207,11 +239,13 @@ fn remedied(e: CliError, profile: &ProfileName) -> CliError {
         Some(vault::REMEDY_DELETE_ENTRY) => e
             .with_remedy(format!("{BIN} auth logout --profile {profile}, then sign in again"))
             .because(Reason::CredentialUnreadable),
-        Some(vault::REMEDY_CLEAR) => e.with_remedy(format!(
-            "{BIN} auth reset removes every profile's session and the key; then sign in again"
-        )),
+        Some(vault::REMEDY_CLEAR) => e.with_remedy(clear_remedy()),
         _ => e,
     }
+}
+
+fn clear_remedy() -> String {
+    format!("{BIN} auth reset removes every profile's session and the key; then sign in again")
 }
 
 fn unreadable(profile: &ProfileName) -> CliError {
@@ -361,6 +395,21 @@ mod tests {
         let fresh = SessionStore::with_vault(Vault::new(keys, &dir));
         let e = fresh.get(&key("adult1")).err().unwrap();
         assert!(e.remedy().unwrap().contains("auth reset"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn auth_key_names_auth_reset_for_a_lost_key() {
+        let dir = temp_dir("lost-key");
+        let keys = Arc::new(MemoryKeys::new());
+        let store = SessionStore::with_vault(Vault::new(keys.clone(), &dir));
+        store.put(&key("adult1"), &dummy()).unwrap();
+        keys.forget();
+        let fresh = SessionStore::with_vault(Vault::new(keys, &dir));
+        let (_, failure) = fresh.key_report(&pk_cli_auth::KeyArgs::default()).unwrap();
+        let failure = failure.expect("a lost key is a failure with artemis's remedy");
+        assert!(failure.remedy().unwrap().contains("auth reset"), "{failure}");
+        assert_eq!(failure.exit_code(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

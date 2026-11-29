@@ -53,7 +53,7 @@ patient id `artemis patients list --profile me` prints.
 | Step | When | What you do |
 | --- | --- | --- |
 | The sign-in | every sign-in | in the Chrome window artemis opens: your user name and password, then the access code the portal emails or texts you |
-| The macOS Keychain | the first run of a new or upgraded binary | allow it to read artemis's one vault key ("Always Allow") |
+| The macOS Keychain | the first run of a new or upgraded binary: run `artemis auth key` then | allow it to read artemis's one vault key ("Always Allow"); `auth key` says whether it was Always Allow |
 
 ## How long a sign-in lasts
 
@@ -84,8 +84,8 @@ artemis api patient/listPatientCycles --profile me
 Every command that reads a portal takes `--profile <NAME>` (or
 `ARTEMIS_PROFILE`). There is no default profile, and a lone profile is never
 picked: without one, or with one not configured, the command is exit 2 and
-lists the configured profiles. `profiles`, `orgs`, `auth reset`, `info`,
-`self-update` and `completions` take no `--profile`.
+lists the configured profiles. `profiles`, `orgs`, `auth key`, `auth reset`,
+`info`, `self-update` and `completions` take no `--profile`.
 
 Every command takes `--json` and prints one schema-tagged document, except
 `records export --ndjson`, whose NDJSON stream is the output (`--json` with
@@ -99,6 +99,7 @@ it is exit 2).
 | `orgs list` / `show` | `org-list/v1` |
 | `api` | `api-response/v1`: the portal's answer as it gives it |
 | `auth login` / `status` / `logout` / `reset` | `auth-login/v1` / `auth-status/v1` / `auth-logout/v1` / `auth-reset/v1` |
+| `auth key` | `auth-key/v1`: whether the keychain gave the vault's key, whether it asked, and the grant |
 | `profiles list` / `add` / `remove` | `profile-list/v1` / `profile-add/v1` / `profile-remove/v1` |
 | `info` | `cli-info/v1`: profiles `health-records/v1` and `documents/v1`, capability `login-profiles` |
 
@@ -106,7 +107,10 @@ Exit codes: 0 ok, 2 usage, 3 not signed in or the session has ended, 4 not
 found (a host that is not an Artemis portal, a document id the portal does
 not list), 5 the portal's answer could not be read or it failed, 6 a
 destructive command (`auth reset`, `profiles remove`) without a terminal to
-ask on and without `--force`.
+ask on and without `--force`. `auth key` uses 3 for the keychain: a dialog
+needed under `--no-dialog`, a read refused, or `--wait` run out. It uses 1
+for a missing or unreadable vault key or another keychain failure, and 2
+for `--no-dialog` where the platform cannot read without one (Linux).
 
 ## Signing in
 

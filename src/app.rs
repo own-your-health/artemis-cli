@@ -157,6 +157,10 @@ pub fn run(cli: &Cli, given: Given, env: &Env) -> Result<i32, CliError> {
         store: ConfigStore::new(BIN).with_override(cli.config.clone()),
         env,
     };
+    if let Command::Auth(AuthCmd::Key(args)) = &cli.command {
+        ctx.no_profile("auth key")?;
+        return (env.sessions)()?.check_key(args, ctx.json());
+    }
     if let Command::Records(RecordsCmd::Export(args)) = &cli.command {
         export_args(cli, args)?;
         return export(&ctx, args);
@@ -253,6 +257,7 @@ fn auth_cmd(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), CliError> {
         AuthCmd::Status { check } => auth::status(&name, &settings, *check, ctx.env, ctx.json(), quiet),
         AuthCmd::Logout => auth::logout(&name, &settings, ctx.env, ctx.json(), quiet),
         AuthCmd::Reset { .. } => unreachable!("run() handles auth reset"),
+        AuthCmd::Key(_) => unreachable!("run() handles auth key"),
     }
 }
 
