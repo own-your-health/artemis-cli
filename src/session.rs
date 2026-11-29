@@ -22,7 +22,7 @@ use std::path::PathBuf;
 
 use pk_cli_auth::vault::{self, Vault};
 use pk_cli_config::profile::ProfileName;
-use pk_cli_core::{CliError, Reason};
+use pk_cli_core::{output, CliError, Reason};
 use pk_cli_secrets::{CredentialStore, Secret};
 use serde::{Deserialize, Serialize};
 
@@ -153,8 +153,22 @@ impl SessionStore {
 
     /// `auth key`: read the vault's key once, report it, and give the exit
     /// code.
+    /// A key that cannot be used carries artemis's own remedy, as every other
+    /// vault read does.
     pub fn check_key(&self, args: &pk_cli_auth::KeyArgs, json: bool) -> Result<i32, CliError> {
-        Ok(self.vault.check_key(args)?.emit(json))
+        let check = self.vault.check_key(args)?;
+        let Some(failure) = check.failure().filter(|f| f.remedy() == Some(vault::REMEDY_CLEAR)) else {
+            return Ok(check.emit(json));
+        };
+        let failure = failure.clone().with_remedy(clear_remedy());
+        if json {
+            let mut dto = check.to_json();
+            dto["error"] = failure.to_json()["error"].clone();
+            output::json(&dto);
+        } else {
+            check.render();
+        }
+        Ok(output::fail(&failure, false))
     }
 
     /// A store over `vault`: the tests' in-memory one.
@@ -213,11 +227,13 @@ fn remedied(e: CliError, profile: &ProfileName) -> CliError {
         Some(vault::REMEDY_DELETE_ENTRY) => e
             .with_remedy(format!("{BIN} auth logout --profile {profile}, then sign in again"))
             .because(Reason::CredentialUnreadable),
-        Some(vault::REMEDY_CLEAR) => e.with_remedy(format!(
-            "{BIN} auth reset removes every profile's session and the key; then sign in again"
-        )),
+        Some(vault::REMEDY_CLEAR) => e.with_remedy(clear_remedy()),
         _ => e,
     }
+}
+
+fn clear_remedy() -> String {
+    format!("{BIN} auth reset removes every profile's session and the key; then sign in again")
 }
 
 fn unreadable(profile: &ProfileName) -> CliError {
