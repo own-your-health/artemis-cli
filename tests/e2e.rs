@@ -499,3 +499,37 @@ fn logout_profiles_and_reset() {
         h.stub.log()
     );
 }
+
+#[test]
+fn a_session_from_stdin_is_checked_and_kept() {
+    let h = H::new(Scenario::default());
+    assert_eq!(h.run(&["profiles", "add", "adult1"]), 0);
+    let line = serde_json::json!({
+        "t": common::token(LATER),
+        "d": common::DB_ID,
+        "p": serde_json::json!({ "firstName": "Jane", "lastName": "Example" }).to_string(),
+    })
+    .to_string();
+    let raw = artemis::auth::read_stub_session(format!("{line}\n").as_bytes()).unwrap();
+    let key = h.key("adult1");
+    let kept = artemis::auth::keep_session(&h.store(), &key, &h.stub.origin(), &raw, true).unwrap();
+    assert_eq!(kept.patient_id, Some(common::PATIENT_ID));
+    assert_eq!(h.stub.log(), ["POST patient/getPatientPreference"]);
+    let stored = h.session("adult1").expect("stored");
+    assert_eq!(stored.db_id, common::DB_ID);
+    assert_eq!(stored.expires_at.as_deref(), Some("2100-01-01T00:00:00Z"));
+
+    // A token the portal refuses is not kept.
+    let refused = serde_json::json!({ "t": common::token(EARLIER + 1), "d": common::DB_ID, "p": null }).to_string();
+    let other = h.key("adult2");
+    let e = artemis::auth::keep_session(&h.store(), &other, &h.stub.origin(), &Secret::new(refused), true)
+        .err()
+        .unwrap();
+    assert_eq!(e.exit_code(), 3);
+    assert!(h.store().get(&other).unwrap().is_none());
+    // A shape that is not a session, from stdin, is the caller's: exit 2.
+    let e = artemis::auth::keep_session(&h.store(), &other, &h.stub.origin(), &Secret::new("{}"), true)
+        .err()
+        .unwrap();
+    assert_eq!(e.exit_code(), 2);
+}

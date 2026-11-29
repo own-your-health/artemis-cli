@@ -1,9 +1,10 @@
 //! The test suite's stub portal as a process, for trying artemis by hand on
-//! synthetic data: `cargo run --example stub-portal`, then hand artemis the
-//! session line it prints:
+//! synthetic data: `cargo run --example stub-portal`. It prints two lines:
+//! the portal's address, then a session in the shape the browser capture
+//! hands over, to pipe as it is:
 //!
 //! ```sh
-//! printf '%s' '<session line>' | artemis auth login --session-stdin --profile test --portal <address>
+//! printf '%s' '<the second line>' | artemis auth login --session-stdin --profile test --portal <address>
 //! ```
 //!
 //! The browser sign-in reads https pages only, so it is not driven against
@@ -40,13 +41,13 @@ fn main() {
         }
     }
     let stub = common::Stub::start(scenario);
-    println!("portal  {}", stub.origin());
+    println!("{}", stub.origin());
     let session = serde_json::json!({
         "t": common::token(common::LATER),
         "d": common::DB_ID,
         "p": serde_json::json!({ "firstName": "Jane", "lastName": "Example" }).to_string(),
     });
-    println!("session {session}");
+    println!("{session}");
     loop {
         std::thread::park();
     }

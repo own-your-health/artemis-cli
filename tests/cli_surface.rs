@@ -327,7 +327,7 @@ fn a_stub_session_is_for_a_stub_only() {
         .write_stdin("")
         .assert()
         .code(2);
-    // A shape that is not a session is exit 5, and not echoed.
+    // A shape that is not a session is the caller's input: exit 2, not echoed.
     t.cmd()
         .args([
             "auth",
@@ -340,7 +340,7 @@ fn a_stub_session_is_for_a_stub_only() {
         ])
         .write_stdin("not-a-session-secret")
         .assert()
-        .code(5)
+        .code(2)
         .stderr(predicate::str::contains("not-a-session").not());
     assert!(stub.log().is_empty(), "{:?}", stub.log());
 }
