@@ -1,7 +1,7 @@
 [package]
 name = "artemis-cli"
 description = "Unofficial read-only CLI for Artemis fertility patient portals: cycle lab values, reports, messages and medications as health-records/v1."
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 rust-version = "1.89"
 license = "AGPL-3.0-only"

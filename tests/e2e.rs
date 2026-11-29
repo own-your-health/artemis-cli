@@ -305,7 +305,7 @@ fn the_export_writes_every_record_the_portal_shows() {
     let med = h.stub.bodies("patient/getPatientMedicationInstructions");
     let day = med[0]["startDateStr"].as_str().unwrap();
     assert_eq!(day.len(), 10);
-    assert_eq!(&day[2..3], "/");
+    assert_eq!((&day[4..5], &day[7..8]), ("-", "-"));
 }
 
 #[test]

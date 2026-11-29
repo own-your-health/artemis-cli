@@ -109,9 +109,11 @@ outside the reads above before a request is made.
 
 ## Traps
 
-- **The medication day's format is not confirmed.** The app's code writes
-  dates as `MM/DD/YYYY` (six formats of seven); artemis sends `startDateStr`
-  so, and a failure there is a skip, not an error.
+- **The medication day is `YYYY-MM-DD`.** The app's code writes most dates
+  as `MM/DD/YYYY`, but the portal answers HTTP 500 to `startDateStr` in that
+  form (checked on a real account, v0.1.2) and reads `2030-03-07` or an
+  empty body. artemis sends today as `YYYY-MM-DD`; a failure there is a
+  skip, not an error.
 
 - **The token needs `Bearer`.** The raw `jwtToken` value is 403.
 - **A download is base64 text with JSON's content type.** Parsed as JSON it
