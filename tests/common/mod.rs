@@ -245,6 +245,14 @@ fn serve(stream: TcpStream, state: &Mutex<State>, scenario: &Scenario) -> std::i
         }
         ("POST", "patient/getDocumentContent") if body["id"] == 402 => file(&pdf("andrology report")),
         ("GET", "message/getMyMessage") => answer("messages.json"),
+        // The portal reads the day as YYYY-MM-DD and fails on anything else.
+        ("POST", "patient/getPatientMedicationInstructions")
+            if !body["startDateStr"]
+                .as_str()
+                .is_some_and(|d| d.len() == 10 && &d[4..5] == "-" && &d[7..8] == "-") =>
+        {
+            respond(&stream, 500, json, br#"{"status":500,"error":"Internal Server Error"}"#)
+        }
         ("POST", "patient/getPatientMedicationInstructions") if scenario.no_medications => {
             answer("medications-empty.json")
         }

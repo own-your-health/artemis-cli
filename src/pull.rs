@@ -25,14 +25,10 @@ pub trait Reader {
     fn download(&self, document: &Value) -> Result<Vec<u8>, CliError>;
 }
 
-/// The day the medication instructions start from, as the portal's app
-/// writes dates (`MM/DD/YYYY`).
+/// The day the medication instructions start from, `YYYY-MM-DD`: the portal
+/// answers HTTP 500 to `MM/DD/YYYY` (docs/api.md, Traps).
 pub fn medication_body(today: &str) -> Value {
-    let us = match (today.get(0..4), today.get(5..7), today.get(8..10)) {
-        (Some(y), Some(m), Some(d)) => format!("{m}/{d}/{y}"),
-        _ => today.to_string(),
-    };
-    json!({ "startDateStr": us })
+    json!({ "startDateStr": today })
 }
 
 /// A document the portal lists, and the object its download posts back.
