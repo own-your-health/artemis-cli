@@ -56,6 +56,7 @@ Every call goes to `PORTAL/portal/<area>/<call>` with these headers:
 | `appversion` | the web app's version (`1.6.7` in the app's code) |
 | `screenname` | the page that asks (`calendar`, `results`, ...); informational |
 | `content-type` | `application/json` |
+| `user-agent` | the token's `deviceId` claim, the browser that signed in (see Traps); without that claim, `artemis/<version>`, and `auth login` says so when its check is refused |
 
 Reads are `GET`, or `POST` with a JSON body (`{}` when it takes none).
 Answers are JSON: a list, or an object.

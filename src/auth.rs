@@ -159,6 +159,15 @@ pub fn login(
             if let Some(note) = capture_note(&raw) {
                 eprintln!("the portal refused artemis's check of the session; {note}");
             }
+            if let Ok(v) = serde_json::from_str::<Value>(raw.expose()) {
+                let token = v["t"].as_str().map(|t| Secret::new(t.trim_matches('"').to_string()));
+                if token.is_some_and(|t| portal::device(&t).is_none()) {
+                    eprintln!(
+                        "the session's token names no browser artemis can send as its user agent (`deviceId`), so the check went as `{BIN}/{}`",
+                        env!("CARGO_PKG_VERSION")
+                    );
+                }
+            }
         }
     })?;
     if !quiet {
@@ -184,9 +193,6 @@ pub fn login(
     })
 }
 
-/// What the capture reads from the tab once the page is signed in: the
-/// token, the database id and the patient the page keeps, as one JSON text.
-/// Nothing while the page is still on its sign-in steps.
 /// The pages a signed-in patient lands on. The session is taken only on
 /// one of them: on the way there the page passes through others (the
 /// access code, the terms, an account choice) whose token is not yet the

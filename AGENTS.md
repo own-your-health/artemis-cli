@@ -73,9 +73,12 @@ before the profile; `auth reset` is `Vault::clear`.
 
 ## The portal
 
-Read `docs/api.md` before changing a call. Every call is one request, never
-retried, 60 seconds at most, following only same-host redirects, with
-`authorization: Bearer <jwt>` and `dbid`. A 401 or 403, or the app's HTML
+Read `docs/api.md` before changing a call. Every call artemis sends itself
+is one request, never retried, 60 seconds at most, following only same-host
+redirects, with `authorization: Bearer <jwt>`, `dbid` and the token's
+`deviceId` as its user agent. The one exception is the sign-in capture's
+account read (`portal::page_request`), which Chrome sends from the
+signed-in page with a 10-second limit. A 401 or 403, or the app's HTML
 where JSON was asked for, is an ended session (exit 3); a 404 is exit 4;
 anything else exit 5. A list that fails during an export is a skip in the
 trailer; an ended session ends the stream incomplete.
