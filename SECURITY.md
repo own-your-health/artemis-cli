@@ -7,13 +7,18 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
 
 - Contacts no server except GitHub, for `self-update`, and the portal you
   name, over https: its front page (`orgs show`, no credential) and the
-  reads under `/portal/` (`docs/api.md`), each sent once, never retried,
-  with a 60-second limit, following only redirects on the same host.
+  reads under `/portal/` (`docs/api.md`). artemis's own requests are each
+  sent once, never retried, with a 60-second limit, following only
+  redirects on the same host, and carry the user agent the session's token
+  names (its `deviceId`, the browser that signed in).
   `artemis api` is held to the same reads, checked before anything is sent,
   and sends no download.
 - Never reads the password. The sign-in happens on the portal's own page in
   Chrome (`auth login --browser`); artemis reads the session the page keeps
-  in its tab once it is signed in.
+  in its tab once it is signed in. On that page it also makes one account
+  read (`patient/getPatientPreference`) as a request from the page itself,
+  sent by Chrome under the browser's own rules with a 10-second limit;
+  only its status is kept, for diagnosis.
 - Stores one credential per profile, the portal's session: the portal, the
   token, the account's database id, the patient's id and name, when it was
   made and when it ends, as one vault entry. The vault

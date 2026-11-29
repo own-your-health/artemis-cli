@@ -26,6 +26,10 @@ pub const EARLIER: i64 = 978_307_200;
 
 /// A JWT with the claims the portal's carry, unsigned (artemis never checks
 /// the signature; the portal does).
+/// The browser the stub's tokens name (`deviceId`): a read must carry it as
+/// its user agent.
+pub const DEVICE: &str = "dummy-device";
+
 pub fn token(exp: i64) -> String {
     let b = |v: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v);
     let claims = json!({
@@ -37,7 +41,7 @@ pub fn token(exp: i64) -> String {
         "dbId": 1,
         "tokenVersion": 1,
         "adminMode": false,
-        "deviceId": "dummy-device",
+        "deviceId": DEVICE,
     });
     format!(
         "{}.{}.{}",
@@ -210,11 +214,14 @@ fn serve(stream: TcpStream, state: &Mutex<State>, scenario: &Scenario) -> std::i
         let want = format!("Bearer {}", token(LATER));
         let bearer = req.headers.get("authorization") == Some(&want);
         let db = req.headers.get("dbid").map(String::as_str) == Some(DB_ID);
+        // The token names the browser it was made in; a read from another
+        // agent is refused, as the portal does.
+        let agent = req.headers.get("user-agent").map(String::as_str) == Some(DEVICE);
         s.reads += 1;
         if scenario.expire_after.is_some_and(|n| s.reads > n) {
             s.held = false;
         }
-        s.held && bearer && db
+        s.held && bearer && db && agent
     };
     if !held {
         return respond(&stream, 403, json, br#"{"message":"Forbidden"}"#);

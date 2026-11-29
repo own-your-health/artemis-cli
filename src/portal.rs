@@ -110,6 +110,45 @@ pub fn check_read(path: &str) -> Result<Read, CliError> {
     })
 }
 
+/// The browser a portal token was made in: its `deviceId` claim, the user
+/// agent the page sent. Every read with the token carries it.
+pub fn device(token: &Secret) -> Option<String> {
+    let claims = crate::auth::claims(token.expose())?;
+    let agent = claims.get("deviceId")?.as_str()?.trim();
+    (!agent.is_empty() && reqwest::header::HeaderValue::from_str(agent).is_ok()).then(|| agent.to_string())
+}
+
+/// `read` as the portal's page sends it, for a capture to run inside the
+/// signed-in tab: once per page, asynchronously, with a 10-second limit.
+/// `token` and `db` are names of JavaScript variables holding the session.
+/// The script leaves the answer's status in `window.__artemisCheck` (`0`
+/// when nothing answered) and is the same request `Api` sends, but from
+/// the browser, which supplies its own user agent.
+pub fn page_request(read: Read, token: &str, db: &str) -> String {
+    let method = match read.method {
+        Method::Get => "GET",
+        Method::Post => "POST",
+    };
+    let body = match read.method {
+        Method::Get => "null",
+        Method::Post => "'{}'",
+    };
+    format!(
+        "if (window.__artemisCheck === undefined) {{ window.__artemisCheck = null; \
+         const x = new XMLHttpRequest(); x.open('{method}', '/portal/{path}', true); x.timeout = 10000; \
+         x.setRequestHeader('authorization', 'Bearer ' + {token}); \
+         x.setRequestHeader('dbid', {db}); \
+         x.setRequestHeader('appversion', '{APP_VERSION}'); \
+         x.setRequestHeader('screenname', '{screen}'); \
+         x.setRequestHeader('content-type', 'application/json'); \
+         x.setRequestHeader('accept', 'application/json, text/plain, */*'); \
+         x.onloadend = () => {{ window.__artemisCheck = x.status; }}; \
+         x.send({body}); }}",
+        path = read.path,
+        screen = read.screen,
+    )
+}
+
 /// A session, as stored and sent.
 pub struct Auth {
     pub token: Secret,
@@ -204,6 +243,12 @@ impl Api {
         let req = match read.method {
             Method::Get => self.http.get(&url),
             Method::Post => self.http.post(&url).body(body.to_string()),
+        };
+        // The portal's token names the browser it was made in (`deviceId`, the
+        // user agent), and a read must come from that same agent.
+        let req = match device(&auth.token) {
+            Some(agent) => req.header(reqwest::header::USER_AGENT, agent),
+            None => req,
         };
         let resp = req
             .header("authorization", format!("Bearer {}", auth.token.expose()))
@@ -322,6 +367,17 @@ fn one_line(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_token_names_the_agent_its_reads_carry() {
+        let b = |v: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v);
+        let with = format!("{}.{}.sig", b("{}"), b(r#"{"deviceId":"Mozilla/5.0 Example"}"#));
+        assert_eq!(device(&Secret::new(with)).as_deref(), Some("Mozilla/5.0 Example"));
+        let without = format!("{}.{}.sig", b("{}"), b(r#"{"patientId":1}"#));
+        assert_eq!(device(&Secret::new(without)), None);
+        let js = page_request(PREFERENCE, "t", "d");
+        assert!(js.contains("'/portal/patient/getPatientPreference', true") && js.contains("x.timeout = 10000"));
+    }
 
     #[test]
     fn a_portal_is_an_https_host() {

@@ -154,11 +154,11 @@ pub fn login(
         browser_session(profile, &address, cmd.browser.fresh_profile, env.hermetic, quiet)?
     };
     let session = keep_session(&store, &key, &address.origin, &raw, cmd.session_stdin).inspect_err(|e| {
-        if let (false, Some(note)) = (quiet, capture_note(&raw)) {
-            eprintln!(
-                "the session was {note}; artemis's check answered exit {}",
-                e.exit_code()
-            );
+        // Exit 3 here is the portal refusing artemis's check of the session.
+        if e.exit_code() == 3 && !quiet {
+            if let Some(note) = capture_note(&raw) {
+                eprintln!("the portal refused artemis's check of the session; {note}");
+            }
         }
     })?;
     if !quiet {
@@ -194,10 +194,11 @@ pub fn login(
 const SIGNED_IN_PAGES: &str = "['/calendar', '/todays', '/results', '/docs-and-images']";
 
 /// Read in the tab once it shows a signed-in page: the session, the page it
-/// was taken on (`at`), and the status the page's own read of the account
-/// answered (`inpage`; `-1` when it could not be sent). The read is the one
-/// `auth login` checks with, made the page's way, so a refusal from outside
-/// the page can be told from a session that was not yet whole.
+/// was taken on (`at`), and the status the page's own account read answered
+/// (`inpage`, `0` when nothing answered). That read is `portal::PREFERENCE`
+/// as `portal::page_request` sends it, once per page; the session is handed
+/// over when its answer is in. It tells a refusal of artemis's own check
+/// from a session that was not yet whole.
 fn storage_expression() -> String {
     format!(
         "(() => {{ const at = location.pathname; \
@@ -205,28 +206,25 @@ fn storage_expression() -> String {
          const t = sessionStorage.getItem('jwtToken'); \
          const d = sessionStorage.getItem('dbId'); \
          if (!t || !d || t === 'null') return null; \
-         let inpage = -1; \
-         try {{ const x = new XMLHttpRequest(); \
-           x.open('POST', '/portal/{pref}', false); \
-           x.setRequestHeader('content-type', 'application/json'); \
-           x.setRequestHeader('authorization', 'Bearer ' + t); \
-           x.setRequestHeader('dbid', d); \
-           x.setRequestHeader('appversion', '{ver}'); \
-           x.setRequestHeader('screenname', 'calendar'); \
-           x.send('{{}}'); inpage = x.status; }} catch (e) {{}} \
-         return JSON.stringify({{ t: t, d: d, p: sessionStorage.getItem('patientData'), at: at, inpage: inpage }}); }})()",
-        pref = portal::PREFERENCE.path,
-        ver = portal::APP_VERSION,
+         {request} \
+         if (window.__artemisCheck === null) return null; \
+         return JSON.stringify({{ t: t, d: d, p: sessionStorage.getItem('patientData'), at: at, inpage: window.__artemisCheck }}); }})()",
+        request = portal::page_request(portal::PREFERENCE, "t", "d"),
     )
 }
 
 /// What the capture says about where it took the session: the page and the
-/// status of the page's own read. Neither is a secret.
+/// page's own account read. Neither is a secret.
 pub fn capture_note(raw: &Secret) -> Option<String> {
     let v: Value = serde_json::from_str(raw.expose()).ok()?;
     let at = v.get("at")?.as_str()?;
     let inpage = v.get("inpage")?.as_i64()?;
-    Some(format!("taken on {at}, where the page's own read answered {inpage}"))
+    let read = if inpage > 0 {
+        format!("the page's own account read answered HTTP {inpage}")
+    } else {
+        "the page's own account read got no answer".to_string()
+    };
+    Some(format!("the session was taken on {at}, where {read}"))
 }
 
 /// The session the portal's page keeps, from a Chrome window: the owner (or
@@ -591,11 +589,17 @@ mod tests {
         let raw = Secret::new(r#"{"t":"a.b.c","d":"1","p":null,"at":"/calendar","inpage":200}"#);
         assert_eq!(
             capture_note(&raw).as_deref(),
-            Some("taken on /calendar, where the page's own read answered 200")
+            Some("the session was taken on /calendar, where the page's own account read answered HTTP 200")
+        );
+        let none = Secret::new(r#"{"t":"a.b.c","d":"1","at":"/todays","inpage":0}"#);
+        assert_eq!(
+            capture_note(&none).as_deref(),
+            Some("the session was taken on /todays, where the page's own account read got no answer")
         );
         assert_eq!(capture_note(&Secret::new(r#"{"t":"a.b.c","d":"1"}"#)), None);
         let e = storage_expression();
         assert!(e.contains("'/calendar'") && e.contains("/portal/patient/getPatientPreference"));
+        assert!(e.contains("x.open('POST'") && e.contains("'screenname', 'calendar'") && e.contains(", true)"));
         assert!(!e.contains("'/validate'"));
     }
 
