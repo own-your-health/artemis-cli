@@ -114,9 +114,12 @@ ask on and without `--force`.
 for that artemis profile alone, so one account's window never opens signed
 in as another. The password, the page's reCAPTCHA and the one-time access
 code all stay on the portal's page; artemis never sees the password and
-never stores it. Once the page shows your calendar, artemis reads the
-session the page keeps in its tab, checks it with one read, stores it and
-closes the window. `--fresh-profile` signs in from an empty browser profile.
+never stores it. Once the page shows a signed-in page (the calendar, today,
+results or documents), artemis reads the session the page keeps in its tab
+and, from that page, reads your account once. It then closes the window,
+checks the session with a second account read of its own, and stores it.
+Every read artemis sends carries the user agent of the browser that signed
+in, which the portal's token names. `--fresh-profile` signs in from an empty browser profile.
 
 With a session already stored for the profile, `auth login` is exit 2
 unless `--overwrite`. A later sign-in reuses the profile's portal, so

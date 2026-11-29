@@ -34,9 +34,11 @@ opens with the profile's own browser profile (`auth login --browser`):
    account's email address and its mobile number, both masked. The emailed
    code has 8 digits and expires after 15 minutes
    (`portal/login/verifyPatientEmailCode`).
-3. The page lands on the patient's calendar and keeps the session in the
-   tab's `sessionStorage`: `jwtToken` (a JWT), `dbId`, `username` and
-   `patientData`. The capture reads them there and closes the window.
+3. The page lands on a signed-in page (normally the calendar) and keeps the
+   session in the tab's `sessionStorage`: `jwtToken` (a JWT), `dbId`,
+   `username` and `patientData`. On `/calendar`, `/todays`, `/results` or
+   `/docs-and-images` the capture reads them, makes one account read from
+   the page (see Traps) and closes the window.
 
 The JWT's claims are `sub`, `aud`, `iss`, `exp`, `patientId`, `dbId`,
 `tokenVersion`, `adminMode` and `deviceId` (the browser's user agent).
@@ -54,6 +56,7 @@ Every call goes to `PORTAL/portal/<area>/<call>` with these headers:
 | `appversion` | the web app's version (`1.6.7` in the app's code) |
 | `screenname` | the page that asks (`calendar`, `results`, ...); informational |
 | `content-type` | `application/json` |
+| `user-agent` | the token's `deviceId` claim, the browser that signed in (see Traps); without that claim, `artemis/<version>`, and `auth login` says so when its check is refused |
 
 Reads are `GET`, or `POST` with a JSON body (`{}` when it takes none).
 Answers are JSON: a list, or an object.
@@ -125,3 +128,14 @@ outside the reads above before a request is made.
 - **The session lives in the tab.** `sessionStorage` is per tab: a new tab or
   a restarted browser is signed out, so the capture reads the session from
   the tab that signed in.
+- **The token names its browser.** Its `deviceId` claim is the user agent
+  of the browser that signed in. artemis sends that as its own user agent
+  on every read; v0.1.0 sent `artemis/<version>`, and the first real
+  sign-in's check read was refused (403).
+- **The token is taken on a signed-in page only.** After the access code
+  the page sets the session's token and may pass through other pages (the
+  terms, an account choice) before the calendar. The capture waits for a
+  signed-in page (`/calendar`, `/todays`, `/results`, `/docs-and-images`),
+  and there makes the account read once the page's way. `auth login` prints
+  that page and that read's status when its own check from outside the page
+  is refused, which tells an outside refusal from a session not yet whole.
