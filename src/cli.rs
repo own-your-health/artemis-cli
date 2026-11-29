@@ -121,6 +121,12 @@ pub struct LoginCmd {
     pub label: Option<String>,
     #[command(flatten)]
     pub browser: BrowserArgs,
+    /// For a stub portal on this machine (`http://127.0.0.1:<port>`) only:
+    /// read the session from stdin, in the shape the browser capture hands
+    /// over (`cargo run --example stub-portal` prints one), instead of
+    /// opening Chrome. Refused for any other portal.
+    #[arg(long, conflicts_with = "browser")]
+    pub session_stdin: bool,
     /// Replace the session already stored for the profile (sign in again
     /// once it has ended).
     #[arg(long)]

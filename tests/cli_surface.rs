@@ -184,6 +184,7 @@ fn a_profile_with_no_session_is_exit_3() {
     assert_eq!(code, 0);
     assert_eq!(v["schema"], "auth-status/v1");
     assert_eq!(v["authenticated"], false);
+    assert_eq!(v["method"], "browser-session");
     for c in [
         &["patients", "list"][..],
         &["documents", "list"],
@@ -275,6 +276,72 @@ fn the_sign_in_is_checked_before_anything_is_read() {
         ])
         .assert()
         .code(2);
+    assert!(stub.log().is_empty(), "{:?}", stub.log());
+}
+
+#[test]
+fn a_stub_session_is_for_a_stub_only() {
+    let stub = Stub::start(Scenario::default());
+    let t = T::new();
+    t.cmd().args(["-q", "profiles", "add", "adult1"]).assert().success();
+    // A real portal is refused before stdin is read or anything is sent.
+    t.cmd()
+        .args([
+            "auth",
+            "login",
+            "--session-stdin",
+            "--profile",
+            "adult1",
+            "--portal",
+            "portal.example.org",
+        ])
+        .write_stdin("{}")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("stub"));
+    // Not with --browser.
+    t.cmd()
+        .args([
+            "auth",
+            "login",
+            "--session-stdin",
+            "--browser",
+            "--profile",
+            "adult1",
+            "--portal",
+            &stub.origin(),
+        ])
+        .assert()
+        .code(2);
+    // Nothing on stdin.
+    t.cmd()
+        .args([
+            "auth",
+            "login",
+            "--session-stdin",
+            "--profile",
+            "adult1",
+            "--portal",
+            &stub.origin(),
+        ])
+        .write_stdin("")
+        .assert()
+        .code(2);
+    // A shape that is not a session is the caller's input: exit 2, not echoed.
+    t.cmd()
+        .args([
+            "auth",
+            "login",
+            "--session-stdin",
+            "--profile",
+            "adult1",
+            "--portal",
+            &stub.origin(),
+        ])
+        .write_stdin("not-a-session-secret")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("not-a-session").not());
     assert!(stub.log().is_empty(), "{:?}", stub.log());
 }
 

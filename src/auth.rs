@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use crate::app::Env;
 use crate::cli::{LoginCmd, BIN};
 use crate::portal::{self, Api, PortalAddress};
-use crate::session::{Key, Session, KEYCHAIN_SERVICE_ENV};
+use crate::session::{Key, Session, SessionStore, KEYCHAIN_SERVICE_ENV};
 
 /// What a profile's config says about its login.
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
@@ -81,7 +81,7 @@ pub fn login(
 ) -> Result<LoggedIn, CliError> {
     // Flags first: a refused combination reaches neither the keychain nor
     // the portal.
-    if !cmd.browser.browser {
+    if !cmd.browser.browser && !cmd.session_stdin {
         return Err(CliError::Usage(format!(
             "the portal signs in on its own page (a reCAPTCHA and a one-time code): pass --browser; \
              `{BIN} auth login --help`"
@@ -111,6 +111,11 @@ pub fn login(
             )))
         }
     };
+    if cmd.session_stdin && !address.origin.starts_with("http://") {
+        return Err(CliError::Usage(
+            "--session-stdin is for a stub portal on this machine only; a real portal signs in with --browser".into(),
+        ));
+    }
     let label = cmd
         .label
         .clone()
@@ -143,17 +148,12 @@ pub fn login(
              (`{BIN} auth status --check --profile {profile}` says whether the portal still accepts it)"
         )));
     }
-    let raw = browser_session(profile, &address, cmd.browser.fresh_profile, env.hermetic, quiet)?;
-    let mut session = session_from(&address.origin, &raw, &crate::app::now_rfc3339())?;
-    // One read proves the portal takes the session before it is kept.
-    let pref = Api::new(&address.origin)?.read(&session.auth(), portal::PREFERENCE, &json!({}))?;
-    if session.patient_id.is_none() {
-        session.patient_id = pref.get("patientId").and_then(Value::as_i64);
-    }
-    if session.patient_id.is_none() {
-        return Err(CliError::Upstream("the portal's session names no patient".into()));
-    }
-    store.put(&key, &session)?;
+    let raw = if cmd.session_stdin {
+        read_stub_session(std::io::stdin())?
+    } else {
+        browser_session(profile, &address, cmd.browser.fresh_profile, env.hermetic, quiet)?
+    };
+    let session = keep_session(&store, &key, &address.origin, &raw, cmd.session_stdin)?;
     if !quiet {
         eprintln!(
             "portal session stored for profile `{profile}` ({}){}",
@@ -226,6 +226,54 @@ fn browser_session(
     captured
         .into_value()
         .ok_or_else(|| CliError::Other("the sign-in window handed over no session".into()))
+}
+
+/// The session the stub portal's example prints, read from `input` (stdin):
+/// at most 64 KiB, trimmed.
+pub fn read_stub_session(input: impl std::io::Read) -> Result<Secret, CliError> {
+    use std::io::Read;
+    let mut text = String::new();
+    input
+        .take(64 * 1024)
+        .read_to_string(&mut text)
+        .map_err(|e| CliError::Usage(format!("reading the session from stdin: {e}")))?;
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Err(CliError::Usage("--session-stdin read nothing from stdin".into()));
+    }
+    Ok(Secret::new(text))
+}
+
+/// The sign-in's end: the session from what was handed over (`raw`), proved
+/// with one read of the portal, then stored under `key`. A shape artemis
+/// does not read is the caller's input when it came from stdin (exit 2), and
+/// the portal page's otherwise (exit 5).
+pub fn keep_session(
+    store: &SessionStore,
+    key: &Key,
+    origin: &str,
+    raw: &Secret,
+    from_stdin: bool,
+) -> Result<Session, CliError> {
+    let mut session = session_from(origin, raw, &crate::app::now_rfc3339()).map_err(|e| {
+        if from_stdin {
+            CliError::Usage(
+                "stdin is not a session in the shape the stub portal prints (`{\"t\", \"d\", \"p\"}`)".into(),
+            )
+        } else {
+            e
+        }
+    })?;
+    // One read proves the portal takes the session before it is kept.
+    let pref = Api::new(origin)?.read(&session.auth(), portal::PREFERENCE, &json!({}))?;
+    if session.patient_id.is_none() {
+        session.patient_id = pref.get("patientId").and_then(Value::as_i64);
+    }
+    if session.patient_id.is_none() {
+        return Err(CliError::Upstream("the portal's session names no patient".into()));
+    }
+    store.put(key, &session)?;
+    Ok(session)
 }
 
 /// A session from what the page keeps: `{"t": <jwt>, "d": <dbId>, "p":
@@ -327,7 +375,7 @@ pub fn status(
     let mut status = AuthStatus::new(
         true,
         session.is_some() && valid != Some(false) && !lapsed,
-        AuthMethod::Password,
+        AuthMethod::BrowserSession,
     );
     status.account = Some(profile.as_str().to_string());
     status.credential_in_keychain = Some(stored);
@@ -527,6 +575,14 @@ mod tests {
             assert_eq!(e.exit_code(), 5, "{bad}");
             assert!(!e.message().contains("not-a-jwt"), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_stub_session_is_read_whole_and_trimmed() {
+        let line = r#"{"t":"a.b.c","d":"1","p":null}"#;
+        let got = read_stub_session(format!("  {line}\n").as_bytes()).unwrap();
+        assert_eq!(got.expose(), line);
+        assert_eq!(read_stub_session(&b" \n"[..]).unwrap_err().exit_code(), 2);
     }
 
     #[test]

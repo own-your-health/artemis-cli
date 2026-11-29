@@ -168,14 +168,15 @@ To try artemis by hand on synthetic data, run the same stub as a process and
 point artemis at a scratch vault:
 
 ```sh
-cargo run --example stub-portal        # prints its address
+cargo run --example stub-portal        # prints its address, then a session line
 export XDG_CONFIG_HOME=$(mktemp -d) ARTEMIS_KEYCHAIN_SERVICE=piekstra.artemis.stub
 artemis profiles add test
-artemis auth login --browser --profile test --portal <address>
+printf '%s' '<the session line>' | artemis auth login --session-stdin --profile test --portal <address>
 ```
 
-The stub's front page signs in by itself, as the portal's page does once
-you have, so the browser sign-in runs end to end with no password.
+The browser sign-in reads https pages only, so it is not driven against the
+stub. `--session-stdin` stores the session it would hand over, and is
+refused for any portal but a stub on this machine.
 `STUB_SCENARIO` (`documents-fail`, `bad-pdf`, `no-medications`,
 `expire-after=N`) makes it answer the way the tests' cases do.
 
