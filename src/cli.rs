@@ -95,6 +95,12 @@ pub enum AuthCmd {
     /// Remove the profile's stored session, then the browser profile its
     /// sign-in keeps (auth-logout/v1).
     Logout,
+    /// Read the vault's key from the OS keychain once and say what the
+    /// keychain did (auth-key/v1). The first call after installing or
+    /// upgrading artemis: macOS asks once for a new binary, and this says
+    /// whether the answer was Always Allow. --no-dialog raises none and is
+    /// exit 3 when one would be needed. Takes no --profile.
+    Key(pk_cli_auth::KeyArgs),
     /// Remove every profile's stored session and the vault's key from the
     /// keychain (auth-reset/v1). Asks first; without a terminal it needs
     /// --force (exit 6).

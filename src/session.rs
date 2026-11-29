@@ -151,6 +151,12 @@ impl SessionStore {
         Ok(SessionStore { vault })
     }
 
+    /// `auth key`: read the vault's key once, report it, and give the exit
+    /// code.
+    pub fn check_key(&self, args: &pk_cli_auth::KeyArgs, json: bool) -> Result<i32, CliError> {
+        Ok(self.vault.check_key(args)?.emit(json))
+    }
+
     /// A store over `vault`: the tests' in-memory one.
     pub fn with_vault(vault: Vault) -> SessionStore {
         SessionStore { vault }

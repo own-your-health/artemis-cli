@@ -355,3 +355,21 @@ fn orgs_show_reads_the_front_page_with_no_credential() {
     assert_eq!(v["items"][0]["vendor"], "artemis");
     assert_eq!(stub.log(), ["GET /"]);
 }
+
+#[test]
+fn auth_key_reads_the_key_once_and_takes_no_profile() {
+    let t = T::new();
+    let out = t
+        .cmd()
+        .args(["auth", "key", "--no-dialog", "--json"])
+        .output()
+        .unwrap()
+        .stdout
+        .clone();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["schema"], "auth-key/v1");
+    assert_eq!(v["service"], "piekstra.artemis.hermetic-tests");
+    // HOME is a scratch directory, so there is no keychain to read from.
+    assert_eq!(v["read"], false);
+    t.cmd().args(["auth", "key", "--profile", "adult1"]).assert().code(2);
+}

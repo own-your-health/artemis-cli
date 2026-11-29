@@ -53,7 +53,7 @@ patient id `artemis patients list --profile me` prints.
 | Step | When | What you do |
 | --- | --- | --- |
 | The sign-in | every sign-in | in the Chrome window artemis opens: your user name and password, then the access code the portal emails or texts you |
-| The macOS Keychain | the first run of a new or upgraded binary | allow it to read artemis's one vault key ("Always Allow") |
+| The macOS Keychain | the first run of a new or upgraded binary: run `artemis auth key` then | allow it to read artemis's one vault key ("Always Allow"); `auth key` says whether it was Always Allow |
 
 ## How long a sign-in lasts
 
