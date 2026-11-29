@@ -1,0 +1,16 @@
+<!doctype html>
+<html>
+<head><title>Artemis Patient Portal</title></head>
+<body>
+<div id="root">Signing in…</div>
+<script>
+  // The stub's stand-in for the portal's sign-in: it keeps the session the
+  // way the portal's page does, then shows the calendar.
+  sessionStorage.setItem("jwtToken", "{TOKEN}");
+  sessionStorage.setItem("dbId", "{DB_ID}");
+  sessionStorage.setItem("username", "jane@example.com");
+  sessionStorage.setItem("patientData", JSON.stringify({ firstName: "Jane", lastName: "Example" }));
+  setTimeout(function () { location.href = "/calendar"; }, 300);
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+{
+  "patientId": 101,
+  "dbId": 1,
+  "portalEnabled": true,
+  "email": "jane@example.com",
+  "username": "jane@example.com",
+  "userPreference": "email",
+  "active": true,
+  "geoEnabled": false,
+  "lastResetTS": "2030-01-01T00:00:00",
+  "failedCount": 0,
+  "phoneList": [{ "id": 1, "portalEnabled": true, "phoneNumber": "5550100" }],
+  "emailList": [{ "id": 1, "portalEnabled": true, "emailAddress": "jane@example.com" }],
+  "tokenVersion": 1
+}

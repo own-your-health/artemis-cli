@@ -1,0 +1,9 @@
+{
+  "portalEnabled": true,
+  "upcomingInstructions": {
+    "03/07/2030": {
+      "Take": [{ "id": 601, "medicationName": "Example medication A", "am": true, "pm": false }],
+      "Stop": [{ "id": 602, "medicationName": "Example medication B", "am": false, "pm": false }]
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "id": 202,
+  "portalEnabled": true,
+  "cycleNumber": 2,
+  "createDate": "2030-03-01",
+  "stimRows": [
+    {
+      "id": 301,
+      "portalEnabled": true,
+      "cycleId": 202,
+      "stimRowDay": "1",
+      "stimRowDate": "2030-03-02",
+      "called": true,
+      "x": 0,
+      "fsh": "7.10",
+      "lh": "5.0",
+      "e2": "45 pg/mL"
+    },
+    {
+      "id": 302,
+      "portalEnabled": true,
+      "cycleId": 202,
+      "stimRowDay": "5",
+      "stimRowDate": "2030-03-06",
+      "called": false,
+      "x": 0,
+      "e2": "<5",
+      "p4": "0.4 ng/mL"
+    },
+    {
+      "id": 303,
+      "portalEnabled": true,
+      "cycleId": 202,
+      "stimRowDay": "6",
+      "stimRowDate": "2030-03-07",
+      "called": false,
+      "x": 0
+    }
+  ],
+  "portalEmbryoResults": []
+}

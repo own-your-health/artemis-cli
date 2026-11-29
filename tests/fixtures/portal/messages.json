@@ -1,0 +1,5 @@
+{
+  "body": "[{\"id\": 501, \"msgSubject\": \"Example question\", \"textOnlyContent\": \"An invented question.\", \"templatedContent\": null, \"senderFirstName\": \"Jane\", \"senderLastName\": \"Example\", \"senderType\": \"PATIENT\", \"msgDateTime\": 2222222222222, \"unread\": false, \"participants\": [], \"attachments\": [], \"subMessages\": [{\"id\": 502, \"msgSubject\": \"Re: Example question\", \"textOnlyContent\": \"An invented answer.\", \"templatedContent\": null, \"senderFirstName\": \"Main\", \"senderLastName\": \"Example\", \"senderType\": \"STAFF\", \"msgDateTime\": 3333333333333, \"unread\": true, \"participants\": [], \"attachments\": [], \"subMessages\": []}]}, {\"id\": 503, \"msgSubject\": \"Example reminder\", \"textOnlyContent\": \"An invented reminder.\", \"templatedContent\": null, \"senderFirstName\": \"Main\", \"senderLastName\": \"Example\", \"senderType\": \"STAFF\", \"msgDateTime\": 1111111111111, \"unread\": false, \"participants\": [], \"attachments\": [], \"subMessages\": []}]",
+  "apiVersion": "V2",
+  "metadata": "{}"
+}

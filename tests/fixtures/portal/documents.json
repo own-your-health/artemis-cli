@@ -1,0 +1,32 @@
+[
+  {
+    "id": 401,
+    "patientId": 101,
+    "dbId": 1,
+    "portalEnabled": true,
+    "name": "Example lab report.pdf",
+    "description": "Example lab report",
+    "category": "Lab Results",
+    "portalReportTab": "Results",
+    "type": "application/pdf",
+    "size": "1 KB",
+    "path": "docs/401",
+    "createdTime": "2030-03-03T10:00:00",
+    "readFlg": false
+  },
+  {
+    "id": 402,
+    "patientId": 101,
+    "dbId": 1,
+    "portalEnabled": true,
+    "name": "Example andrology report.pdf",
+    "description": "Example andrology report",
+    "category": "Andrology",
+    "portalReportTab": "Results",
+    "type": "application/pdf",
+    "size": "1 KB",
+    "path": "docs/402",
+    "createdTime": "2030-01-10T09:00:00",
+    "readFlg": true
+  }
+]
