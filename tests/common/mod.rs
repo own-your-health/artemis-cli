@@ -201,13 +201,7 @@ fn serve(stream: TcpStream, state: &Mutex<State>, scenario: &Scenario) -> std::i
     }
     let Some(call) = call else {
         if req.path == "/" && !scenario.not_artemis {
-            let page = fixture("front-page.html")
-                .replace("{TOKEN}", &token(LATER))
-                .replace("{DB_ID}", DB_ID);
-            return respond(&stream, 200, "text/html", page.as_bytes());
-        }
-        if req.path == "/calendar" {
-            return respond(&stream, 200, "text/html", b"<html><title>Calendar</title></html>");
+            return respond(&stream, 200, "text/html", fixture("front-page.html").as_bytes());
         }
         return respond(&stream, 200, "text/html", b"<html><title>Something else</title></html>");
     };
