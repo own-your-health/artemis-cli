@@ -81,8 +81,8 @@ artemis records export --profile me --ndjson | head -1    # the stream's header
 artemis api patient/listPatientCycles --profile me
 ```
 
-Every command that reads a portal takes `--profile <NAME>` (or
-`ARTEMIS_PROFILE`). There is no default profile, and a lone profile is never
+Every command that uses a sign-in takes `--profile <NAME>`. There is no
+default, no environment variable names one, and a lone profile is never
 picked: without one, or with one not configured, the command is exit 2 and
 lists the configured profiles. `profiles`, `orgs`, `auth key`, `auth reset`,
 `info`, `self-update` and `completions` take no `--profile`.
@@ -100,17 +100,24 @@ it is exit 2).
 | `api` | `api-response/v1`: the portal's answer as it gives it |
 | `auth login` / `status` / `logout` / `reset` | `auth-login/v1` / `auth-status/v1` / `auth-logout/v1` / `auth-reset/v1` |
 | `auth key` | `auth-key/v1`: whether the keychain gave the vault's key, whether it asked, and the grant |
-| `profiles list` / `add` / `remove` | `profile-list/v1` / `profile-add/v1` / `profile-remove/v1` |
+| `profiles list` / `add`, `rename`, `remove` | `profile-list/v1` / `profile-change/v1` |
+| `profiles leftovers` / `--remove` | `profile-leftovers/v1` / `profile-leftover-removed/v1` |
 | `info` | `cli-info/v1`: profiles `health-records/v1` and `documents/v1`, capability `login-profiles` |
 
-Exit codes: 0 ok, 2 usage, 3 not signed in or the session has ended, 4 not
-found (a host that is not an Artemis portal, a document id the portal does
-not list), 5 the portal's answer could not be read or it failed, 6 a
-destructive command (`auth reset`, `profiles remove`) without a terminal to
-ask on and without `--force`. `auth key` uses 3 for the keychain: a dialog
-needed under `--no-dialog`, a read refused, or `--wait` run out. It uses 1
-for a missing or unreadable vault key or another keychain failure, and 2
-for `--no-dialog` where the platform cannot read without one (Linux).
+| Exit code | When |
+| --- | --- |
+| 0 | ok |
+| 1 | other errors. From the keychain: the vault's key is lost (`artemis auth reset`), what is stored does not read (`artemis auth logout`), or the key was not given: its dialog was denied, or the keychain is locked with nobody to ask (`error.reason` is `key_not_read`; nothing is lost, so run the command again and allow it). While the dialog is open the command waits |
+| 2 | usage |
+| 3 | not signed in, or the session has ended: sign in again. Also `profiles leftovers --no-dialog` when a dialog is needed, and when its `--wait` ran out (`error.reason` is `key_not_read`) |
+| 4 | not found: a host that is not an Artemis portal, a document id the portal does not list |
+| 5 | the portal's answer could not be read or it failed; the keychain is out of reach (`error.reason` is `keychain_unreachable`: the process outlived its login session, or runs with another HOME); or another artemis held the session lock for too long. After that last one `auth logout` has deleted the session: run it again to finish |
+| 6 | a destructive command (`auth reset`, `profiles remove`, `profiles leftovers --remove`) without a terminal to ask on and without `--force` |
+
+`auth key` uses 3 for the keychain: a dialog needed under `--no-dialog`, a
+read refused, or `--wait` run out. It uses 1 for a missing or unreadable vault
+key or another keychain failure, and 2 for `--no-dialog` where the platform
+cannot read without one (Linux).
 
 ## Signing in
 
@@ -131,9 +138,51 @@ unless `--overwrite`. A later sign-in reuses the profile's portal, so
 
 | What | Where | Removed by |
 | --- | --- | --- |
-| The session: the portal, the token, the account's database id, the patient's id and name, when it was made and when it ends; one entry `<profile>/<portal>/<patient>` | artemis's vault: one encrypted, owner-only (`0600`) file per entry under `~/.config/artemis/vault/`, sealed with one key, the keychain item `vault-key` in service `piekstra.artemis` | `artemis auth logout --profile <NAME>`; `artemis auth reset` removes every entry and the key |
-| The Chrome profile the sign-in uses, one per profile | `~/Library/Application Support/piekstra.artemis/browser-profile-<profile>`, owner-only (`0700`); under `$XDG_DATA_HOME` on Linux | `artemis auth logout --profile <NAME>`, after the session |
-| The profile's portal, clinic name and label | artemis's config file | `artemis profiles remove <NAME>`, after its session and browser profile |
+| The session: the portal, the token, the account's database id, the patient's id and name, when it was made and when it ends; one entry `<storage name>/<portal>/<patient>` | artemis's vault: one encrypted, owner-only (`0600`) file per entry under `~/.config/artemis/vault/`, sealed with one key, the keychain item `vault-key` in service `piekstra.artemis` | `artemis auth logout --profile <NAME>`; `artemis profiles remove <NAME>`; `artemis auth reset` removes every entry, of every `--config`, and the key |
+| The Chrome profile the sign-in uses, one per profile | `~/Library/Application Support/piekstra.artemis/browser-profile-<storage name>`, owner-only (`0700`); under `$XDG_DATA_HOME` on Linux | `artemis auth logout --profile <NAME>`, after the session; `artemis profiles remove <NAME>`, before it |
+| The profile's portal, clinic name and label | artemis's config file | `artemis profiles remove <NAME>`, after its browser profile and session |
+
+A storage name is a profile's own and never changes: the name the profile was
+added with, or for one added since `profiles rename` came, that name and 16
+random hex digits (`storage_name` in the config). So a profile removed and
+added again, or a config made anew, starts signed out.
+
+`profiles leftovers` lists what is kept that no profile in this config has, and
+`--remove <STORAGE_NAME>` deletes one after asking. Another `--config` of yours
+may still use a listed one.
+
+`medrec refresh` finds a source's login by the profile's name. After a rename,
+bind the source again: `medrec --profile <FOLDER> refresh add --source <ID>
+--provider-profile <NEW NAME>`.
+
+A sign-in stores nothing for a profile that was removed meanwhile. A label
+that has a session stays until `auth logout`: the label is part of the entry's
+name.
+
+## Upgrading
+
+### To v0.2.0
+
+Nothing to do for sign-ins: the profiles you have keep their names,
+sessions, browser profiles and settings. Scripts change where they relied on one of these:
+
+- `ARTEMIS_PROFILE` is not read. Pass `--profile`.
+- `profiles add` and `profiles remove` print `profile-change/v1`.
+- `profiles add` of a configured profile is exit 2 (it was 0), and `profiles
+  remove` of one that is not is exit 2 (it was 4). A setup step that may run
+  twice checks `profiles list --json` first.
+- A keychain that is out of reach (the process outlived its login session, or
+  runs with another HOME) is exit 5 (it was 1), with `error.reason`
+  `keychain_unreachable`. A vault key that was not given is exit 1 as before,
+  now with `error.reason` `key_not_read`.
+- `auth login` asks the keychain before the window opens, also for a profile
+  with no session yet.
+
+Going back to v0.1.3 works until a profile is added or renamed. After that
+v0.1.3 refuses the config (exit 1, "was written by a newer version") and
+changes nothing. Before going back, remove each profile added since and rename
+each renamed one back, with this release. A profile removed for this is added
+and signed in again there.
 
 ## What the export carries
 

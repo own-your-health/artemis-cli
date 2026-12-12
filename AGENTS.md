@@ -19,7 +19,7 @@ owns the records stream, the export file and the profile's DTOs. Every
 | `src/cli.rs` | the clap tree |
 | `src/app.rs` | the commands, argument checks, output; `Env` (where sessions are kept, and whether the run is hermetic) and `run`, which the in-process tests call |
 | `src/auth.rs` | `auth login` (the portal's own page in Chrome, its session read from the tab), the token's claims, `status`, `logout`, `reset`; `LoginSettings`, the profile's portal, clinic and label in config |
-| `src/session.rs` | `SessionStore`: a profile's session in the vault, keyed `<profile>/<portal>/<patient>`; the only code that knows where it lives |
+| `src/session.rs` | `SessionStore`: a profile's session in the vault, keyed `<storage name>/<portal>/<patient>`; the only code that knows where it lives |
 | `src/portal.rs` | the portal: `PortalAddress`, `probe` (the front page), `Api` (reads, downloads), `READS` and `check_read`, and how answers map to exit codes |
 | `src/model.rs` | the portal's answers, every field optional and lenient about its JSON type |
 | `src/pull.rs` | `Reader`, the documents listing and the export: every list in order, skips, `--since` |
@@ -58,18 +58,28 @@ These are the project's rules and are not negotiable.
 ## Profiles and sessions
 
 A profile is cli-common's (`pk_cli_config::profile`, DESIGN.md §2.5):
-configured in artemis's config (`profiles add`), resolved by
-`profile::resolve` (missing, malformed or unknown is exit 2 listing the
-configured names; a lone profile is never picked). A profile's settings
-(portal, clinic name, label) are saved by its first successful sign-in.
+configured in artemis's config (`profiles add`) and named by `--profile` on
+every command that uses a sign-in (`pk_med_records::require_profile`,
+medical-common DESIGN.md §1.1; missing, malformed or unknown is exit 2 listing
+the configured names; a lone profile is never picked). A profile's settings
+(portal, clinic name, label) are saved by its first successful sign-in, before
+the session: they name the vault entry, so a removal finds it without the
+vault's key.
+
+What is kept for a profile is named by `StoredProfile::storage()`, never by the
+profile's name, which a rename changes. Every write and removal of a session
+goes through `SessionStore::lock`, which is not re-entrant. Only `Held::Lost`
+may be replaced or removed unread: an error is a keychain that did not give the
+key, and stops a command with nothing changed.
 
 A session is one vault entry (`pk_cli_auth::vault::Vault::for_binary`: one
 keychain item, `vault-key` in `piekstra.artemis`, and an encrypted file per
 entry under `~/.config/artemis/vault/`). It holds the JWT the portal's page
 keeps in `sessionStorage` (`jwtToken`), the account's `dbId`, and what the
 token's claims say: the patient and its end (`exp`, about three hours). A
-session past its end is exit 3 before any request. `profiles remove` removes the session and the browser profile
-before the profile; `auth reset` is `Vault::clear`.
+session past its end is exit 3 before any request. `profiles remove` removes
+the browser profile and the session before the profile; `auth reset` is
+`Vault::clear` under the lock.
 
 ## The portal
 
@@ -102,7 +112,9 @@ nothing beyond loopback, and reads no real record.
 - `tests/e2e.rs`: every command in process (`app::run`) against the stub,
   with sessions in `Vault::new(MemoryKeys, dir)` stored as a sign-in would:
   export, `--since`, skips, an ended token, a session the portal dropped,
-  documents, the passthrough's refusals, sign-out, reset.
+  documents, the passthrough's refusals, sign-out, reset; a sign-in through
+  `Env::stub_session`, a keychain that does not give the key, and what v0.1.3
+  stored.
   It asserts no request outside the reads is ever sent.
 - `tests/cli_surface.rs`: the binary, with `ARTEMIS_KEYCHAIN_SERVICE` set to
   an empty service and a per-test `XDG_CONFIG_HOME`; only paths that store no
@@ -110,6 +122,8 @@ nothing beyond loopback, and reads no real record.
   `NO_COLOR`, the sign-in's argument checks against the stub.
 - `tests/fixture_shapes.rs`: the fixtures' keys against the portal's field
   names, and the models over the fixtures.
+- `tests/profile_required.rs`: every command, with whether it needs a login
+  (pk-med-records' `command_tests!`). A new command is added to its table.
 - `tests/no_personal_data.rs`.
 
 `examples/stub-portal.rs` runs the same stub as a process, for driving the

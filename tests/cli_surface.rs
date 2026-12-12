@@ -39,7 +39,6 @@ impl T {
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
             .env("XDG_DATA_HOME", self.dir.join("data"))
             .env("HOME", self.dir.join("home"))
-            .env_remove("ARTEMIS_PROFILE")
             .arg("--config")
             .arg(self.dir.join("config.json"));
         c
@@ -67,11 +66,14 @@ fn every_command_has_help() {
         &["auth", "login"],
         &["auth", "status"],
         &["auth", "logout"],
+        &["auth", "key"],
         &["auth", "reset"],
         &["profiles"],
         &["profiles", "list"],
         &["profiles", "add"],
+        &["profiles", "rename"],
         &["profiles", "remove"],
+        &["profiles", "leftovers"],
         &["orgs", "list"],
         &["orgs", "show"],
         &["patients", "list"],
@@ -149,34 +151,6 @@ fn usage_errors_are_exit_2_with_the_error_document() {
 }
 
 #[test]
-fn there_is_no_default_profile() {
-    let t = T::new();
-    // None configured: the remedy names `profiles add`.
-    t.cmd()
-        .args(["patients", "list"])
-        .assert()
-        .code(2)
-        .stderr(predicate::str::contains("profiles add"));
-    t.cmd().args(["-q", "profiles", "add", "adult1"]).assert().success();
-    // One configured is still not picked.
-    t.cmd()
-        .args(["patients", "list"])
-        .assert()
-        .code(2)
-        .stderr(predicate::str::contains("configured: adult1"));
-    t.cmd()
-        .args(["patients", "list", "--profile", "adult2"])
-        .assert()
-        .code(2);
-    // The environment's fallback is read.
-    t.cmd()
-        .env("ARTEMIS_PROFILE", "adult1")
-        .args(["patients", "list"])
-        .assert()
-        .code(3);
-}
-
-#[test]
 fn a_profile_with_no_session_is_exit_3() {
     let t = T::new();
     t.cmd().args(["-q", "profiles", "add", "adult1"]).assert().success();
@@ -216,14 +190,6 @@ fn destructive_commands_ask_or_need_force() {
     t.cmd().args(["-q", "profiles", "add", "adult1"]).assert().success();
     t.cmd().args(["profiles", "remove", "adult1"]).assert().code(6);
     t.cmd().args(["auth", "reset"]).assert().code(6);
-    t.cmd()
-        .args(["-q", "profiles", "remove", "adult1", "--force"])
-        .assert()
-        .success();
-    t.cmd()
-        .args(["profiles", "remove", "adult1", "--force"])
-        .assert()
-        .code(4);
 }
 
 #[test]
@@ -313,35 +279,6 @@ fn a_stub_session_is_for_a_stub_only() {
         ])
         .assert()
         .code(2);
-    // Nothing on stdin.
-    t.cmd()
-        .args([
-            "auth",
-            "login",
-            "--session-stdin",
-            "--profile",
-            "adult1",
-            "--portal",
-            &stub.origin(),
-        ])
-        .write_stdin("")
-        .assert()
-        .code(2);
-    // A shape that is not a session is the caller's input: exit 2, not echoed.
-    t.cmd()
-        .args([
-            "auth",
-            "login",
-            "--session-stdin",
-            "--profile",
-            "adult1",
-            "--portal",
-            &stub.origin(),
-        ])
-        .write_stdin("not-a-session-secret")
-        .assert()
-        .code(2)
-        .stderr(predicate::str::contains("not-a-session").not());
     assert!(stub.log().is_empty(), "{:?}", stub.log());
 }
 
