@@ -68,9 +68,10 @@ vault's key.
 
 What is kept for a profile is named by `StoredProfile::storage()`, never by the
 profile's name, which a rename changes. Every write and removal of a session
-goes through `SessionStore::lock`, which is not re-entrant. Only `Held::Lost`
-may be replaced or removed unread: an error is a keychain that did not give the
-key, and stops a command with nothing changed.
+goes through `SessionStore::lock`, which is not re-entrant. `auth login`
+stops with nothing changed when `held` returns an error: the keychain did not
+give the key. `auth logout`, `profiles remove` and `auth reset` remove without
+reading an entry and need no key; removing a leftover reads the key first.
 
 A session is one vault entry (`pk_cli_auth::vault::Vault::for_binary`: one
 keychain item, `vault-key` in `piekstra.artemis`, and an encrypted file per

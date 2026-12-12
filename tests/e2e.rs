@@ -584,7 +584,10 @@ fn a_keychain_that_does_not_give_the_key_stops_with_nothing_changed() {
     assert_eq!(h.keys.reads(), reads, "a dialog");
     assert_eq!(h.entries().len(), 1);
     h.keys.reconnect();
-    assert_eq!(h.run(&commands[5]), 0);
+    // The key read for the listing, bounded by `--wait`, serves the removal.
+    let remove = ["profiles", "leftovers", "--remove", &left, "--force", "--wait", "5"];
+    assert_eq!(h.run(&remove), 0);
+    assert_eq!(h.keys.reads(), reads + 1);
     assert!(h.entries().is_empty());
 }
 

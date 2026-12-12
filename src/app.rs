@@ -1,5 +1,6 @@
 //! The commands.
 
+use std::cell::OnceCell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -164,7 +165,7 @@ fn dispatch(ctx: &Ctx) -> Result<(), CliError> {
         Command::Auth(cmd) => auth_cmd(ctx, cmd),
         Command::Profiles(cmd) => {
             ctx.no_profile("profiles")?;
-            run_without_adopt(cmd, &Host(ctx), &cli.common)
+            run_without_adopt(cmd, &Host::new(ctx), &cli.common)
         }
         Command::Orgs(cmd) => {
             ctx.no_profile("orgs")?;
@@ -247,7 +248,28 @@ pub(crate) fn configured(store: &ConfigStore) -> Result<Profiles, CliError> {
 
 /// What artemis keeps for a profile beside its config entry, which holds its
 /// settings: the vault entry and the browser profile, under its storage name.
-struct Host<'a>(&'a Ctx<'a>);
+struct Host<'a> {
+    ctx: &'a Ctx<'a>,
+    /// Opened once: `profiles leftovers --remove` lists and then deletes, and
+    /// the vault key read for the one serves the other.
+    sessions: OnceCell<SessionStore>,
+}
+
+impl<'a> Host<'a> {
+    fn new(ctx: &'a Ctx<'a>) -> Host<'a> {
+        Host {
+            ctx,
+            sessions: OnceCell::new(),
+        }
+    }
+
+    fn sessions(&self) -> Result<&SessionStore, CliError> {
+        if self.sessions.get().is_none() {
+            let _ = self.sessions.set((self.ctx.env.sessions)()?);
+        }
+        Ok(self.sessions.get().expect("set above"))
+    }
+}
 
 impl ProfileHost for Host<'_> {
     type Help = crate::cli::Help;
@@ -255,7 +277,7 @@ impl ProfileHost for Host<'_> {
         BIN
     }
     fn load(&self) -> Result<Profiles, CliError> {
-        configured(&self.0.store)
+        configured(&self.ctx.store)
     }
     fn save(&self, profiles: &Profiles) -> Result<(), CliError> {
         self.update(&mut |now| {
@@ -264,16 +286,16 @@ impl ProfileHost for Host<'_> {
         })
     }
     fn update(&self, change: Change<'_>) -> Result<(), CliError> {
-        update_in(&self.0.store, |cfg: &mut Config| &mut cfg.profiles, change)
+        update_in(&self.ctx.store, |cfg: &mut Config| &mut cfg.profiles, change)
     }
     fn remove_data(&self, gone: &StoredProfile, drop_entry: DropEntry<'_>) -> Result<(), CliError> {
-        auth::remove_login(gone, &self.0.store, self.0.env, drop_entry)
+        auth::remove_login(self.sessions()?, gone, &self.ctx.store, self.ctx.env, drop_entry)
     }
     fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
-        auth::leftovers(self.0.env, args, found)
+        auth::leftovers(self.sessions()?, self.ctx.env, args, found)
     }
     fn remove_leftover(&self, left: &Leftover) -> Result<(), CliError> {
-        auth::remove_leftover(self.0.env, left)
+        auth::remove_leftover(self.sessions()?, self.ctx.env, left)
     }
 }
 

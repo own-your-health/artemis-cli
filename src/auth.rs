@@ -662,16 +662,17 @@ fn run_logout(
 /// keychain is out of reach, with everything in place; `drop_entry` takes the
 /// profile out of the config under the lock.
 pub fn remove_login(
+    store: &SessionStore,
     gone: &StoredProfile,
     config: &ConfigStore,
     env: &Env,
     drop_entry: DropEntry<'_>,
 ) -> Result<(), CliError> {
     let forget = |storage: &StorageName| forget_browser(env, storage);
-    remove_from(&(env.sessions)()?, gone, config, forget, drop_entry)
+    remove_from(store, gone, config, forget, drop_entry)
 }
 
-/// [`remove_login`] over `store`. It reads no keychain item.
+/// [`remove_login`] with `forget_browser` passed in. It reads no keychain item.
 pub(crate) fn remove_from(
     store: &SessionStore,
     gone: &StoredProfile,
@@ -693,8 +694,8 @@ pub(crate) fn remove_from(
 
 /// What `profiles leftovers` looks at: the vault, and the browser profiles
 /// unless the run is hermetic.
-pub fn leftovers(env: &Env, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
-    (env.sessions)()?.leftovers(args, found)?;
+pub fn leftovers(store: &SessionStore, env: &Env, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
+    store.leftovers(args, found)?;
     if !env.hermetic {
         for storage in pk_cli_browser::named_profiles(BIN)? {
             found.browser_profile(storage);
@@ -705,20 +706,11 @@ pub fn leftovers(env: &Env, args: &LeftoversArgs, found: &mut Leftovers) -> Resu
 
 /// The steps that can refuse come first, with everything then left in place:
 /// the keychain, then the browser profile (a Chrome still open on it).
-pub fn remove_leftover(env: &Env, left: &Leftover) -> Result<(), CliError> {
-    remove_leftover_from(&(env.sessions)()?, left, |storage| forget_browser(env, storage))
-}
-
-/// [`remove_leftover`] over `store`.
-fn remove_leftover_from(
-    store: &SessionStore,
-    left: &Leftover,
-    forget_browser: impl Fn(&StorageName) -> Result<bool, BrowserError>,
-) -> Result<(), CliError> {
+pub fn remove_leftover(store: &SessionStore, env: &Env, left: &Leftover) -> Result<(), CliError> {
     if left.entries > 0 {
         store.read_key()?;
     }
-    forget_browser(&left.storage_name)?;
+    forget_browser(env, &left.storage_name)?;
     store.remove_leftover(left)
 }
 
