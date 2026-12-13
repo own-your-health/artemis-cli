@@ -1,0 +1,21 @@
+{
+  "config": {
+    "profiles": {
+      "adult1": {
+        "portal": "http://127.0.0.1:9",
+        "clinic": "Example Clinic",
+        "label": "adult1"
+      },
+      "adult2": {
+        "portal": "http://127.0.0.1:9",
+        "clinic": "Example Clinic",
+        "label": "kid1"
+      }
+    }
+  },
+  "vault": {
+    "b52ee1564e9aaeae812b8c3aece9d52ce3d507544fec4fda38ddf566a444b29a.pkv": "UEtWMdAU5cG0eSRhCvuJqoRsP1IQIjHhckYtfcgXYDTM99AV7JwWgmwm75QrFnBmB/F2YfFBbPWUNMMFZnppiE9vBe9yRey40U7rawQpu9Dq6pBwSJ0A2+tTX1reEiEYYk/YjpYCI68qfJEI7BmMDGz6fLpYYRdA/nBC3zdeRWXKuykQfAG1XXpD8tClX+kg8MFWtcy4ZZyzLLfdMWpaDMzmya+8fnf5Xk8+9UjKwhLUxVX4sZbwJpbaMVg8vrTQrTTVEa7BkEtvUtYO1TwWWUnl66I1vbwjNiTXTZEgpEfmfTW/bYdOg7Yr4n24gUQbz2taxTyo7Xsz7PKyoKql2+DWDa2fdxfzaROv1tvEmd3lRYbexVoq2efNJK6VVMuGP5csqiwcBwZuxbw8kfaWn6vLEMOWbaPIpOZENYG/UZF2GF/PwtI7cIUvnXRCks0zrabkJrJpzBiiPWnaFvM9nIS7Alo6V50hGSVUs3MVfq2sP7nVv1JMPXszMSLo0cQMBreoFCkYZ/iclCO4Pkt7HbCk/ekNLKb5ZexZKMjXb9CeYHWP2sPbyQmKMFObrLeD5oGvUVfGiULrKKXEzpwR5V/nGo/PF1Cf4Uo=",
+    "b4deeda9d978b64d4a1140d602166e279c78e5c5ea7b65aab9884691238273b8.pkv": "UEtWMV2HDYX8kWKYQaUly4cd/imB+e2AGqBYXxn07Myc0dhjnJXBD3B6vG7O9jJrlqrAO6dT5kAIVC9xu2PgIMSylneu9BGnEWWG61G3UbP4qAwcdOUC0Efh8qXtDDFXHwJJu6YVtifajgyHrxhvdJZE/HJRYmNTGcNsFXp2jbmOh1pET3XYwOCvVNhLTyCfoX9PpvEwl6in6jAwkoW5GGjwUoKkBAsf5SxvMI2nDEoc8q9q2av/gZ4nfES+Fz2tcMTkTyjLxJuhmgMChSB2q/AlUUUu3PyJv0rr6HKu57bqan7d4pI/snEZY02Viq0HtXppuFBmIA8VTBN2CW+JPC2kewR6avVyQUswBlO6Irefu839VofSY+xRIbAtjBPLd4K4DPsDdjWf0OdPBEGcFmv9M2ZctIWvlUumVaaV8ciAUnuCpwLMAAEykof2QnA8qa1jjrJUfP4SQrH7pB77Jray38QAdXL+oLoXsAZRIu9ZH6rGAMenM2VKIHjr1iR7GEHF2gul40ju+mW4PIJPfaRPhvCBO1xyHanEf8KJzAxVmAcKrSAUAaMn8SKiaLRT3dM3eLFgh+vlenLF8gqgRpBjxCXK91o3FsUPcg=="
+  },
+  "vault_key": "{\"format\":1,\"key\":\"abababababababababababababababababababababababababababababababab\"}"
+}

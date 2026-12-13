@@ -24,21 +24,32 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   made and when it ends, as one vault entry. The vault
   (`pk_cli_auth::vault`) is encrypted owner-only files under
   `~/.config/artemis/vault/`, with one key in the keychain (service
-  `piekstra.artemis`, account `vault-key`).
+  `piekstra.artemis`, account `vault-key`). The entry is
+  `<storage name>/<portal>/<label>`. Every write and removal holds one lock,
+  `~/.config/artemis/token-refresh.lock`.
 - Keeps one Chrome profile per artemis profile for the sign-in:
-  `~/Library/Application Support/piekstra.artemis/browser-profile-<profile>`
+  `~/Library/Application Support/piekstra.artemis/browser-profile-<storage name>`
   (under `$XDG_DATA_HOME` on Linux), owner-only (`0700`). It holds the
   portal's site storage. `--fresh-profile` signs in without it.
 - Writes only where asked: `documents download` (owner-only `0600` files,
   never replacing one without `--overwrite`, each checked against what its
   name says it is) and `records export -o` (a stub portal on this machine
   only).
-- `auth logout --profile <NAME>` removes the profile's session and its
-  Chrome profile; `profiles remove <NAME>` removes those and the profile;
-  `auth reset` every session and the vault key. None contacts the portal:
-  its token ends on its own, about three hours after the sign-in.
-- The config file holds the profile names and each one's portal, clinic name
-  and label.
+- `auth logout --profile <NAME>` removes the profile's session, then its
+  Chrome profile. With Chrome open on it the session is gone, the Chrome
+  profile stays, and the command is an error. `profiles remove <NAME>` starts
+  with the Chrome profile and, with Chrome open on it, removes nothing; then it
+  removes the session and the profile. Neither needs the vault's key. With the
+  keychain out of reach both stop with nothing removed. `auth reset` removes
+  every session and the vault key, for every `--config`, since all of them
+  share the vault. None contacts the portal: its token ends on its own, about
+  three hours after the sign-in.
+- `profiles leftovers` lists what is kept under a storage name that no profile
+  in the config has, and `--remove` deletes it after asking.
+- A keychain dialog that is denied stops `auth login` before the window opens,
+  with nothing changed. While it is open, the command waits.
+- The config file holds the profile names, their storage names, and each one's
+  portal, clinic name and label.
 
 ## What artemis never does
 

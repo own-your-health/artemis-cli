@@ -12,15 +12,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use artemis::app::{self, Config, Env, Given};
+use artemis::app::{self, Config, Env};
 use artemis::auth::LoginSettings;
 use artemis::cli::Cli;
 use artemis::session::{Key, Session, SessionStore};
-use clap::{CommandFactory, FromArgMatches};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use clap::Parser;
 use common::{Scenario, Stub, EARLIER, LATER};
-use pk_cli_auth::vault::{MemoryKeys, Vault};
-use pk_cli_config::profile::ProfileName;
+use pk_cli_auth::vault::{KeyStore, MemoryKeys, Refusal, Vault};
+use pk_cli_config::profile::{ProfileName, StoredProfile};
 use pk_cli_config::ConfigStore;
+use pk_cli_core::{CliError, Reason};
 use pk_cli_secrets::Secret;
 use serde_json::Value;
 
@@ -55,11 +57,6 @@ struct H {
 impl H {
     fn new(scenario: Scenario) -> H {
         let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: the tests in this file hold LOCK, so no other thread of
-        // theirs reads the environment meanwhile.
-        unsafe {
-            std::env::remove_var("ARTEMIS_PROFILE");
-        }
         let dir = std::env::temp_dir().join(format!(
             "artemis-e2e-{}-{}",
             std::process::id(),
@@ -81,24 +78,49 @@ impl H {
 
     /// One command's exit code.
     fn run(&self, args: &[&str]) -> i32 {
+        self.outcome(args).unwrap_or_else(|e| e.exit_code())
+    }
+
+    /// The same, with its error. Nothing is on stdin.
+    fn outcome(&self, args: &[&str]) -> Result<i32, CliError> {
+        self.reading(args, &|| Err(CliError::Usage("stdin was read".into())))
+    }
+
+    /// The same, with `input` as what `--session-stdin` reads.
+    fn reading(&self, args: &[&str], input: &dyn Fn() -> Result<Secret, CliError>) -> Result<i32, CliError> {
         let config = self.config().display().to_string();
         let mut full = vec!["artemis", "-q", "--config", &config];
         full.extend_from_slice(args);
-        let m = Cli::command()
-            .try_get_matches_from(&full)
-            .unwrap_or_else(|e| panic!("{full:?}: {e}"));
-        let cli = Cli::from_arg_matches(&m).unwrap();
-        let vault_dir = self.dir.join("vault");
-        let keys = self.keys.clone();
-        let open = move || Ok(SessionStore::with_vault(Vault::new(keys.clone(), &vault_dir)));
+        let cli = Cli::try_parse_from(&full).unwrap_or_else(|e| panic!("{full:?}: {e}"));
         let env = Env {
-            sessions: &open,
+            sessions: &|| Ok(self.store()),
             hermetic: true,
+            stub_session: input,
+            lock_dir: Some(self.dir.clone()),
         };
-        match app::run(&cli, Given::of(&m), &env) {
-            Ok(code) => code,
-            Err(e) => e.exit_code(),
-        }
+        app::run(&cli, &env)
+    }
+
+    fn config_store(&self) -> ConfigStore {
+        let store = ConfigStore::new("artemis").with_override(Some(self.config()));
+        store.with_lock_dir(&self.dir)
+    }
+
+    fn stored(&self, profile: &str) -> StoredProfile {
+        let profiles = self.config_store().load::<Config>().unwrap().profiles;
+        profiles.stored(&name(profile)).unwrap()
+    }
+
+    /// The vault's entry files with their bytes.
+    fn entries(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        let Ok(all) = std::fs::read_dir(self.dir.join("vault")) else {
+            return Vec::new();
+        };
+        let mut all: Vec<PathBuf> = all.map(|f| f.unwrap().path()).collect();
+        all.retain(|f| f.extension().is_some_and(|e| e == "pkv"));
+        all.sort();
+        let read = |f: PathBuf| (f.clone(), std::fs::read(f).unwrap());
+        all.into_iter().map(read).collect()
     }
 
     fn store(&self) -> SessionStore {
@@ -107,7 +129,7 @@ impl H {
 
     fn key(&self, profile: &str) -> Key {
         Key {
-            profile: ProfileName::parse(profile).unwrap(),
+            profile: self.stored(profile),
             org: format!("127-0-0-1-{}", self.stub.port),
             patient: profile.into(),
         }
@@ -117,29 +139,17 @@ impl H {
     /// its token ending at `exp`.
     fn signed_in_until(&self, profile: &str, exp: i64) {
         assert_eq!(self.run(&["profiles", "add", profile]), 0);
-        let store = ConfigStore::new("artemis").with_override(Some(self.config()));
+        let store = self.config_store();
         let mut cfg: Config = store.load().unwrap();
-        let name = ProfileName::parse(profile).unwrap();
         let settings = LoginSettings {
             portal: Some(self.stub.origin()),
             clinic: Some("Example Clinic".into()),
             label: Some(profile.into()),
         };
-        cfg.profiles.set_settings(&name, &settings).unwrap();
+        cfg.profiles.set_settings(&name(profile), &settings).unwrap();
         store.save(&cfg).unwrap();
-        let session = artemis::auth::session_from(
-            &self.stub.origin(),
-            &Secret::new(
-                serde_json::json!({
-                    "t": common::token(exp),
-                    "d": common::DB_ID,
-                    "p": serde_json::json!({ "firstName": "Jane", "lastName": "Example" }).to_string(),
-                })
-                .to_string(),
-            ),
-            "2030-01-01T00:00:00Z",
-        )
-        .unwrap();
+        let session =
+            artemis::auth::session_from(&self.stub.origin(), &handed_over(exp), "2030-01-01T00:00:00Z").unwrap();
         self.store().put(&self.key(profile), &session).unwrap();
     }
 
@@ -149,6 +159,18 @@ impl H {
 
     fn session(&self, profile: &str) -> Option<Session> {
         self.store().get(&self.key(profile)).unwrap()
+    }
+
+    fn login<'a>(&self, profile: &'a str, portal: &'a str) -> Vec<&'a str> {
+        vec![
+            "auth",
+            "login",
+            "--session-stdin",
+            "--profile",
+            profile,
+            "--portal",
+            portal,
+        ]
     }
 
     /// The export, written with `-o` (a stub portal on this machine).
@@ -175,6 +197,16 @@ impl Drop for H {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+fn name(profile: &str) -> ProfileName {
+    ProfileName::parse(profile).unwrap()
+}
+
+/// What the portal's page hands over once signed in.
+fn handed_over(exp: i64) -> Secret {
+    let patient = serde_json::json!({ "firstName": "Jane", "lastName": "Example" }).to_string();
+    Secret::new(serde_json::json!({ "t": common::token(exp), "d": common::DB_ID, "p": patient }).to_string())
 }
 
 fn lines(path: &Path) -> Vec<Value> {
@@ -489,7 +521,7 @@ fn logout_profiles_and_reset() {
     assert!(h.session("adult1").is_none());
     assert!(h.session("adult2").is_some());
     assert_eq!(h.run(&["profiles", "remove", "adult2", "--force"]), 0);
-    assert!(h.session("adult2").is_none());
+    assert!(h.entries().is_empty());
     h.signed_in("adult3");
     assert_eq!(h.run(&["auth", "reset", "--force"]), 0);
     assert!(h.session("adult3").is_none());
@@ -500,36 +532,184 @@ fn logout_profiles_and_reset() {
     );
 }
 
+/// A keychain that does not give the vault's key has lost nothing. A sign-in
+/// stops before the session is read, also for a profile that has none beside
+/// another's, and so does the removal of a leftover; `auth status` and a read
+/// have the error, and nothing changes. `auth logout` and `profiles remove`
+/// read no key, and stop only where nothing can be deleted.
+#[test]
+fn a_keychain_that_does_not_give_the_key_stops_with_nothing_changed() {
+    let h = H::new(Scenario::default());
+    for profile in ["adult1", "adult2"] {
+        h.signed_in(profile);
+    }
+    let left = h.stored("adult2").storage().to_string();
+    let gone = |c: &mut Config| Ok(c.profiles.remove(&name("adult2")));
+    assert!(h.config_store().update(gone).unwrap());
+    assert_eq!(h.run(&["profiles", "add", "adult3"]), 0);
+    let portal = h.stub.origin();
+    let commands = [
+        [&h.login("adult1", &portal)[..], &["--overwrite"]].concat(),
+        h.login("adult3", &portal),
+        vec!["auth", "status", "--profile", "adult1"],
+        vec!["patients", "list", "--profile", "adult1"],
+        vec!["profiles", "leftovers"],
+        vec!["profiles", "leftovers", "--remove", &left, "--force"],
+    ];
+    let logout = ["auth", "logout", "--profile", "adult1"];
+    let remove = ["profiles", "remove", "adult1", "--force"];
+    let state = || (h.entries(), std::fs::read(h.config()).unwrap(), h.stub.log().len());
+    let before = state();
+    let refusals = Refusal::ALL.map(Some).into_iter().chain([None]);
+    for (how, code) in refusals.zip([1, 3, 3, 5]) {
+        match how {
+            Some(how) => h.keys.refuse(how),
+            None => h.keys.cut_off(),
+        }
+        for command in &commands {
+            let e = h.outcome(command).unwrap_err();
+            assert_eq!(e.exit_code(), code, "{command:?}: {e}");
+            assert!(e.key_not_given(), "{command:?}: {e}");
+            assert_eq!(state(), before, "{command:?}");
+        }
+        if how.is_none() {
+            assert_eq!((h.run(&logout), h.run(&remove)), (5, 5));
+            assert_eq!(state(), before);
+        }
+        h.keys.reconnect();
+    }
+    h.keys.refuse(Refusal::Denied);
+    let reads = h.keys.reads();
+    assert_eq!((h.run(&logout), h.run(&remove)), (0, 0));
+    assert_eq!(h.keys.reads(), reads, "a dialog");
+    assert_eq!(h.entries().len(), 1);
+    h.keys.reconnect();
+    // The key read for the listing, bounded by `--wait`, serves the removal.
+    let remove = ["profiles", "leftovers", "--remove", &left, "--force", "--wait", "5"];
+    assert_eq!(h.run(&remove), 0);
+    assert_eq!(h.keys.reads(), reads + 1);
+    assert!(h.entries().is_empty());
+}
+
+/// With the vault's key lost, a sign-in and `auth status` name `auth reset`.
+/// `auth logout` and `profiles remove` still work.
+#[test]
+fn a_lost_key_stops_a_sign_in_and_names_the_way_out() {
+    let h = H::new(Scenario::default());
+    h.signed_in("adult1");
+    h.signed_in("adult2");
+    h.keys.forget();
+    let portal = h.stub.origin();
+    let again = [&h.login("adult1", &portal)[..], &["--overwrite"]].concat();
+    for command in [&again[..], &["auth", "status", "--profile", "adult1"]] {
+        let e = h.outcome(command).unwrap_err();
+        assert!(
+            e.remedy().unwrap().starts_with("artemis auth reset"),
+            "{command:?}: {e}"
+        );
+    }
+    assert_eq!(h.run(&["auth", "logout", "--profile", "adult1"]), 0);
+    assert_eq!(h.run(&["profiles", "remove", "adult2", "--force"]), 0);
+    assert!(h.entries().is_empty());
+}
+
+/// A sign-in stores its session and the profile's settings together, and only
+/// for the profile it started for: renamed meanwhile it is still that one,
+/// and removed meanwhile, or added again under its name, nothing is stored.
+#[test]
+fn a_sign_in_stores_only_for_the_profile_it_started_for() {
+    let h = H::new(Scenario::default());
+    assert_eq!(h.run(&["profiles", "add", "adult1"]), 0);
+    let portal = h.stub.origin();
+    let meanwhile = |commands: &[&[&str]]| {
+        for command in commands {
+            assert_eq!(h.run(command), 0, "{command:?}");
+        }
+        Ok(handed_over(LATER))
+    };
+    let code = h.reading(&h.login("adult1", &portal), &|| {
+        meanwhile(&[&["profiles", "rename", "adult1", "home"]])
+    });
+    assert_eq!(code.unwrap(), 0);
+    assert_eq!(h.run(&["patients", "list", "--profile", "home"]), 0);
+    let kept = h.entries();
+
+    assert_eq!(h.run(&["profiles", "add", "adult1"]), 0);
+    let again: &[&[&str]] = &[
+        &["profiles", "remove", "adult1", "--force"],
+        &["profiles", "add", "adult1"],
+    ];
+    let e = h.reading(&h.login("adult1", &portal), &|| meanwhile(again));
+    assert!(e.is_err());
+    assert_eq!(h.entries(), kept);
+    assert_eq!(h.run(&["patients", "list", "--profile", "adult1"]), 3);
+}
+
+/// A label that has a session stays until a sign-out; without one it can
+/// change.
+#[test]
+fn a_label_changes_after_a_sign_out_only() {
+    let h = H::new(Scenario::default());
+    h.signed_in("adult1");
+    let portal = h.stub.origin();
+    let other = [&h.login("adult1", &portal)[..], &["--overwrite", "--label", "kid1"]].concat();
+    let sign_in = || h.reading(&other, &|| Ok(handed_over(LATER)));
+    assert_eq!(sign_in().unwrap_err().exit_code(), 2);
+    assert_eq!(h.run(&["auth", "logout", "--profile", "adult1"]), 0);
+    assert_eq!(sign_in().unwrap(), 0);
+    assert_eq!(h.entries().len(), 1);
+}
+
+/// What v0.1.3 stored (`fixtures/written-by-v0.1.3.json`) is read with no
+/// sign-in and no new key. A rename moves none of it, and the config keeps the
+/// shape v0.1.3 reads until then.
+#[test]
+fn what_v0_1_3_stored_works_without_a_new_sign_in() {
+    let h = H::new(Scenario::default());
+    let old: Value = serde_json::from_str(include_str!("fixtures/written-by-v0.1.3.json")).unwrap();
+    std::fs::write(h.config(), old["config"].to_string()).unwrap();
+    std::fs::create_dir_all(h.dir.join("vault")).unwrap();
+    for (file, sealed) in old["vault"].as_object().unwrap() {
+        let bytes = STANDARD.decode(sealed.as_str().unwrap()).unwrap();
+        std::fs::write(h.dir.join("vault").join(file), bytes).unwrap();
+    }
+    let key = Secret::new(old["vault_key"].as_str().unwrap());
+    h.keys.set("vault-key", &key).unwrap();
+    let before = h.entries();
+    assert_eq!(before.len(), 2);
+    assert_eq!(h.run(&["patients", "list", "--profile", "adult1"]), 0);
+    let raw = || std::fs::read_to_string(h.config()).unwrap();
+    assert!(!raw().contains("storage_name"), "{}", raw());
+    assert_eq!(h.run(&["profiles", "rename", "adult1", "home"]), 0);
+    assert_eq!(h.run(&["patients", "list", "--profile", "home"]), 0);
+    assert_eq!(h.entries(), before);
+    assert_eq!(h.keys.writes(), 1, "the key stays the one that was there");
+    // A profile added under the old name is another one, with no session.
+    assert_eq!(h.run(&["profiles", "add", "adult1"]), 0);
+    let e = h.outcome(&["patients", "list", "--profile", "adult1"]).unwrap_err();
+    assert_eq!(e.reason(), Some(Reason::NoCredential));
+}
+
 #[test]
 fn a_session_from_stdin_is_checked_and_kept() {
     let h = H::new(Scenario::default());
     assert_eq!(h.run(&["profiles", "add", "adult1"]), 0);
-    let line = serde_json::json!({
-        "t": common::token(LATER),
-        "d": common::DB_ID,
-        "p": serde_json::json!({ "firstName": "Jane", "lastName": "Example" }).to_string(),
-    })
-    .to_string();
-    let raw = artemis::auth::read_stub_session(format!("{line}\n").as_bytes()).unwrap();
-    let key = h.key("adult1");
-    let kept = artemis::auth::keep_session(&h.store(), &key, &h.stub.origin(), &raw, true).unwrap();
-    assert_eq!(kept.patient_id, Some(common::PATIENT_ID));
+    let portal = h.stub.origin();
+    let login = h.login("adult1", &portal);
+    // A token the portal refuses is not kept, nor a shape that is no session,
+    // which from stdin is the caller's: exit 2.
+    let sign_in = |raw: &str| h.reading(&login, &|| Ok(Secret::new(raw)));
+    let refused = serde_json::json!({ "t": common::token(EARLIER + 1), "d": common::DB_ID, "p": null });
+    assert_eq!(sign_in(&refused.to_string()).unwrap_err().exit_code(), 3);
+    assert_eq!(sign_in("{}").unwrap_err().exit_code(), 2);
+    assert!(h.entries().is_empty());
     assert_eq!(h.stub.log(), ["POST patient/getPatientPreference"]);
+
+    assert_eq!(sign_in(handed_over(LATER).expose()).unwrap(), 0);
     let stored = h.session("adult1").expect("stored");
+    assert_eq!(stored.patient_id, Some(common::PATIENT_ID));
     assert_eq!(stored.db_id, common::DB_ID);
     assert_eq!(stored.expires_at.as_deref(), Some("2100-01-01T00:00:00Z"));
-
-    // A token the portal refuses is not kept.
-    let refused = serde_json::json!({ "t": common::token(EARLIER + 1), "d": common::DB_ID, "p": null }).to_string();
-    let other = h.key("adult2");
-    let e = artemis::auth::keep_session(&h.store(), &other, &h.stub.origin(), &Secret::new(refused), true)
-        .err()
-        .unwrap();
-    assert_eq!(e.exit_code(), 3);
-    assert!(h.store().get(&other).unwrap().is_none());
-    // A shape that is not a session, from stdin, is the caller's: exit 2.
-    let e = artemis::auth::keep_session(&h.store(), &other, &h.stub.origin(), &Secret::new("{}"), true)
-        .err()
-        .unwrap();
-    assert_eq!(e.exit_code(), 2);
+    // Another sign-in needs --overwrite, said before the session is read.
+    assert_eq!(h.run(&login), 2);
 }

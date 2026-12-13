@@ -34,3 +34,7 @@ Dummy values, enforced by `tests/no_personal_data.rs`:
 | Phone | `555…` |
 | Tokens | built at test time, with `dummy-…` claims |
 | Record ids | three digits |
+
+`written-by-v0.1.3.json` is a config, vault and vault key that v0.1.3's own
+code wrote, with dummy values: an invented patient, a token with no signature,
+a portal on this machine and a made-up vault key.

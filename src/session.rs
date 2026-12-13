@@ -7,10 +7,12 @@
 //! kept.
 //!
 //! The entries are the vault's (`pk_cli_auth::vault`, cli-common DESIGN.md
-//! §2.5): `<profile>/<org>/<patient>` ([`Key`]), each in its own encrypted owner-only file
+//! §2.5): `<storage name>/<org>/<patient>` ([`Key`]; the profile's storage name,
+//! which a rename leaves alone), each in its own encrypted owner-only file
 //! under `~/.config/artemis/vault/`, all under one key, the keychain item
 //! `vault-key` in `piekstra.artemis`. A run with nothing stored reads no
-//! keychain item at all.
+//! keychain item, except `auth key`, and `auth login`, which reads the key
+//! when an earlier sign-in left one.
 //!
 //! [`KEYCHAIN_SERVICE_ENV`] names another keychain service for the key, for
 //! the tests and the smoke run, and moves the vault under
@@ -20,8 +22,11 @@
 
 use std::path::PathBuf;
 
-use pk_cli_auth::vault::{self, Vault};
-use pk_cli_config::profile::ProfileName;
+use pk_cli_auth::profile::{remove_vault_leftover, vault_leftovers};
+use pk_cli_auth::refresh_lock::RefreshLock;
+use pk_cli_auth::vault::{Held, KeyState, Vault, KEY_UNUSABLE};
+use pk_cli_config::profile::leftovers::{Leftover, Leftovers, LeftoversArgs};
+use pk_cli_config::profile::{ProfileName, StoredProfile};
 use pk_cli_core::{output, CliError, Reason};
 use pk_cli_secrets::{CredentialStore, Secret};
 use serde::{Deserialize, Serialize};
@@ -53,18 +58,27 @@ pub struct Session {
     pub expires_at: Option<String>,
 }
 
-/// A session's vault entry: `<profile>/<org>/<patient>`, the organization
-/// being the portal's host and the patient the user's label.
+/// A session's vault entry: `<storage name>/<org>/<patient>`, the organization
+/// being the portal's host and the patient the user's label. Both are in the
+/// profile's settings, so the entry is found without listing the vault, which
+/// would need its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Key {
-    pub profile: ProfileName,
+    pub profile: StoredProfile,
     pub org: String,
     pub patient: String,
 }
 
+impl Key {
+    /// What follows the storage name.
+    fn entry(&self) -> String {
+        format!("{}/{}", self.org, self.patient)
+    }
+}
+
 impl std::fmt::Display for Key {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}/{}/{}", self.profile, self.org, self.patient)
+        f.write_str(&self.profile.storage().entry(&self.entry()))
     }
 }
 
@@ -138,6 +152,8 @@ impl Session {
 /// The sessions, one per profile.
 pub struct SessionStore {
     vault: Vault,
+    /// Held around every write and removal of a session.
+    pub lock: RefreshLock,
 }
 
 impl SessionStore {
@@ -148,7 +164,11 @@ impl SessionStore {
             None => Vault::for_binary(BIN)?,
             Some(service) => Vault::new(CredentialStore::new(service), test_vault_dir()?),
         };
-        Ok(SessionStore { vault })
+        let lock = match hermetic() {
+            false => RefreshLock::for_binary(BIN)?,
+            true => lock_beside(&vault),
+        };
+        Ok(SessionStore { vault, lock })
     }
 
     /// `auth key`: read the vault's key once, report it, and give the exit
@@ -178,49 +198,98 @@ impl SessionStore {
         let check = self.vault.check_key(args)?;
         let failure = check
             .failure()
-            .filter(|f| f.remedy() == Some(vault::REMEDY_CLEAR))
-            .map(|f| f.clone().with_remedy(clear_remedy()));
+            .filter(|f| f.reason() == Some(KEY_UNUSABLE))
+            .map(|f| lost_key(f.clone()));
         Ok((check, failure))
     }
 
     /// A store over `vault`: the tests' in-memory one.
     pub fn with_vault(vault: Vault) -> SessionStore {
-        SessionStore { vault }
+        let lock = lock_beside(&vault);
+        SessionStore { vault, lock }
     }
 
-    /// The session stored under `key`, `None` when none is. An entry this
-    /// artemis cannot read is an error naming the profile and the command
-    /// that removes it, never what it holds.
-    pub fn get(&self, key: &Key) -> Result<Option<Session>, CliError> {
-        let profile = &key.profile;
-        let Some(raw) = self.vault.get(&key.to_string()).map_err(|e| remedied(e, profile))? else {
-            return Ok(None);
+    /// What is stored under `key`. An entry that can never be read is
+    /// [`Held::Lost`], which names the profile and the command that removes it,
+    /// never what it holds. A keychain that did not give the key is an error:
+    /// the entry is fine, and the same command works later.
+    pub fn held(&self, key: &Key) -> Result<Held<Session>, CliError> {
+        let read = |raw: &Secret| {
+            let entry = serde_json::from_str::<Entry>(raw.expose()).ok();
+            Ok(entry.and_then(Session::from_entry))
         };
-        let read: Entry = serde_json::from_str(raw.expose()).map_err(|_| unreadable(profile))?;
-        Session::from_entry(read).map(Some).ok_or_else(|| unreadable(profile))
+        let held = self.vault.held(&key.to_string(), read)?;
+        Ok(held.map_lost(|e| remedied(e, key.profile.name())))
+    }
+
+    /// [`held`](Self::held), with a lost entry as an error.
+    pub fn get(&self, key: &Key) -> Result<Option<Session>, CliError> {
+        self.held(key)?.into_result()
     }
 
     /// The session, for a command that reads the portal: none stored is
     /// exit 3, with the sign-in that stores one.
     pub fn load(&self, key: &Key) -> Result<Session, CliError> {
-        self.get(key)?.ok_or_else(|| not_signed_in(&key.profile))
+        self.get(key)?.ok_or_else(|| not_signed_in(key.profile.name()))
     }
 
     pub fn put(&self, key: &Key, session: &Session) -> Result<(), CliError> {
         self.vault
             .put_json(&key.to_string(), &session.entry())
-            .map_err(|e| remedied(e, &key.profile))
+            .map_err(lost_key)
     }
 
-    /// Whether there was a session to remove. Reads no keychain item.
+    /// Whether a session is stored under `key`. Reads no keychain item.
+    pub fn contains(&self, key: &Key) -> Result<bool, CliError> {
+        self.vault.contains(&key.to_string())
+    }
+
+    /// Whether a sign-in could be stored, asked before one starts: the lock is
+    /// free and the keychain gives the vault's key.
+    pub fn before_signin(&self) -> Result<(), CliError> {
+        self.vault.before_signin().map_err(lost_key)?;
+        self.lock.before_signin()
+    }
+
+    /// Whether there was a session to remove. By name, not by listing the
+    /// vault (`Vault::remove_owned`), so it needs no key: `auth logout` and
+    /// `profiles remove` work with the key lost and raise no keychain dialog.
     pub fn delete(&self, key: &Key) -> Result<bool, CliError> {
-        self.vault.delete(&key.to_string())
+        Ok(self.vault.remove_entries(key.profile.storage(), &[&key.entry()])? > 0)
     }
 
-    /// Remove every profile's session and the vault's key (`auth reset`).
-    /// How many entries were removed.
+    /// Exit 5 when the keychain is out of reach, where [`delete`](Self::delete)
+    /// would refuse. It reads no key.
+    pub fn reachable(&self) -> Result<(), CliError> {
+        self.vault.reachable()
+    }
+
+    /// The vault's part of `profiles leftovers`.
+    pub fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
+        vault_leftovers(&self.vault, args, &[], found).map_err(lost_key)
+    }
+
+    /// Read the vault's key, which the removal of a leftover needs: lost or
+    /// not given, nothing of it goes.
+    pub fn read_key(&self) -> Result<(), CliError> {
+        match self.vault.read_key()? {
+            KeyState::Lost(e) => Err(lost_key(e)),
+            KeyState::NoEntries | KeyState::Read => Ok(()),
+        }
+    }
+
+    /// Delete the entries counted in `left`, which no profile has.
+    pub fn remove_leftover(&self, left: &Leftover) -> Result<(), CliError> {
+        let removed = self.lock.forget(|| remove_vault_leftover(&self.vault, left));
+        removed.map(drop).map_err(lost_key)
+    }
+
+    /// Remove every session and the vault's key, for every `--config`
+    /// (`auth reset`), and say how many entries went. Through the lock, as
+    /// every removal is, so a command that is finishing cannot put its session
+    /// back.
     pub fn clear(&self) -> Result<usize, CliError> {
-        self.vault.clear()
+        self.lock.forget(|| self.vault.clear())
     }
 }
 
@@ -233,27 +302,22 @@ pub fn not_signed_in(profile: &ProfileName) -> CliError {
         ))
 }
 
-/// The vault's errors with artemis's own commands as their remedies.
+/// A lost entry's error with artemis's own command as its remedy.
 fn remedied(e: CliError, profile: &ProfileName) -> CliError {
-    match e.remedy() {
-        Some(vault::REMEDY_DELETE_ENTRY) => e
-            .with_remedy(format!("{BIN} auth logout --profile {profile}, then sign in again"))
-            .because(Reason::CredentialUnreadable),
-        Some(vault::REMEDY_CLEAR) => e.with_remedy(clear_remedy()),
-        _ => e,
+    match e.reason() {
+        Some(KEY_UNUSABLE) => lost_key(e),
+        _ => e.with_remedy(format!("{BIN} auth logout --profile {profile}, then sign in again")),
     }
 }
 
-fn clear_remedy() -> String {
-    format!("{BIN} auth reset removes every profile's session and the key; then sign in again")
-}
-
-fn unreadable(profile: &ProfileName) -> CliError {
-    CliError::Keychain(format!(
-        "the session stored for profile `{profile}` is not the shape this artemis writes"
-    ))
-    .because(Reason::CredentialUnreadable)
-    .with_remedy(format!("{BIN} auth logout --profile {profile}, then sign in again"))
+/// The error of a lost key, naming artemis's own way out.
+fn lost_key(e: CliError) -> CliError {
+    match e.reason() {
+        Some(KEY_UNUSABLE) => e.with_remedy(format!(
+            "{BIN} auth reset removes every session and the key, for every --config; then sign in again"
+        )),
+        _ => e,
+    }
 }
 
 /// Whether [`KEYCHAIN_SERVICE_ENV`] points the store elsewhere: a test or
@@ -286,21 +350,33 @@ fn service_override(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
 }
 
+/// A test's lock, beside its vault.
+fn lock_beside(vault: &Vault) -> RefreshLock {
+    RefreshLock::at(vault.dir().join("../token-refresh.lock"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pk_cli_auth::vault::MemoryKeys;
+    use pk_cli_config::profile::Profiles;
     use std::sync::Arc;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("artemis-session-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        dir
+        dir.join("vault")
+    }
+
+    /// A profile a release from before storage names added.
+    fn stored(name: &str) -> StoredProfile {
+        let p: Profiles = serde_json::from_str(&format!(r#"{{"{name}":{{}}}}"#)).unwrap();
+        p.stored(&ProfileName::parse(name).unwrap()).unwrap()
     }
 
     fn key(profile: &str) -> Key {
         Key {
-            profile: ProfileName::parse(profile).unwrap(),
+            profile: stored(profile),
             org: "someclinic".into(),
             patient: profile.into(),
         }
@@ -356,7 +432,7 @@ mod tests {
         assert!(!store.delete(&key("adult1")).unwrap());
         assert!(store.load(&key("adult1")).err().unwrap().is_auth());
         assert_eq!(store.clear().unwrap(), 0);
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -382,7 +458,7 @@ mod tests {
                 "{e}"
             );
         }
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -395,7 +471,7 @@ mod tests {
         let fresh = SessionStore::with_vault(Vault::new(keys, &dir));
         let e = fresh.get(&key("adult1")).err().unwrap();
         assert!(e.remedy().unwrap().contains("auth reset"), "{e}");
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -410,6 +486,6 @@ mod tests {
         let failure = failure.expect("a lost key is a failure with artemis's remedy");
         assert!(failure.remedy().unwrap().contains("auth reset"), "{failure}");
         assert_eq!(failure.exit_code(), 1);
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 }

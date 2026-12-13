@@ -1,19 +1,25 @@
 //! The commands.
 
+use std::cell::OnceCell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use clap::parser::ValueSource;
-use clap::{ArgMatches, CommandFactory, FromArgMatches};
-use pk_cli_config::profile::{self, ProfileName, Profiles};
+use clap::{CommandFactory, Parser};
+use pk_cli_config::profile::command::{run_without_adopt, update_in, Change, DropEntry, ProfileHost};
+use pk_cli_config::profile::leftovers::{Leftover, Leftovers, LeftoversArgs};
+use pk_cli_config::profile::{Profiles, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::info::{AuthInfo, CliInfo};
 use pk_cli_core::private_file::{self, Replace};
 use pk_cli_core::{dates, output, CliError, Paged, RangeArgs};
 use pk_cli_documents::{Document, DownloadBatch, SavedDocument, SkippedDocument};
+use pk_cli_secrets::Secret;
 use pk_cli_selfupdate::Updater;
 use pk_med_records::dto::{kind, method, relationship};
-use pk_med_records::{create_export_file, Header, Organization, PatientContext, RecordsExport, Source, Trailer};
+use pk_med_records::{
+    create_export_file, refuse_profile, require_profile, EarlierSignIns, Header, Organization, PatientContext,
+    RecordsExport, Source, Trailer,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -30,6 +36,11 @@ use crate::session::{self, Session, SessionStore};
 pub struct Env<'a> {
     pub sessions: &'a dyn Fn() -> Result<SessionStore, CliError>,
     pub hermetic: bool,
+    /// What `--session-stdin` reads, asked once the sign-in may go on.
+    pub stub_session: &'a dyn Fn() -> Result<Secret, CliError>,
+    /// Where the config's lock file goes, for a test; `None` is the usual
+    /// `~/.config/artemis`.
+    pub lock_dir: Option<PathBuf>,
 }
 
 impl Env<'static> {
@@ -37,6 +48,8 @@ impl Env<'static> {
         Env {
             sessions: &SessionStore::open,
             hermetic: session::hermetic(),
+            stub_session: &|| auth::read_stub_session(std::io::stdin()),
+            lock_dir: None,
         }
     }
 }
@@ -55,31 +68,8 @@ pub struct Config {
     pub profiles: Profiles,
 }
 
-/// Which flags came from the command line rather than the environment.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Given {
-    pub profile_flag: bool,
-}
-
-impl Given {
-    pub fn of(matches: &ArgMatches) -> Given {
-        let mut m = Some(matches);
-        let mut profile_flag = false;
-        while let Some(level) = m {
-            if level.try_get_raw("profile").ok().flatten().is_some()
-                && level.value_source("profile") == Some(ValueSource::CommandLine)
-            {
-                profile_flag = true;
-            }
-            m = level.subcommand().map(|(_, sub)| sub);
-        }
-        Given { profile_flag }
-    }
-}
-
 struct Ctx<'a> {
     cli: &'a Cli,
-    given: Given,
     store: ConfigStore,
     env: &'a Env<'a>,
 }
@@ -99,32 +89,29 @@ impl Ctx<'_> {
         self.store.load()
     }
 
-    /// The profile a login command runs as (`--profile`, else
-    /// `ARTEMIS_PROFILE`): it must be configured; there is no default.
-    fn profile(&self, cfg: &Config) -> Result<ProfileName, CliError> {
-        profile::resolve(self.cli.profile.as_deref(), PROFILE_ENV, &cfg.profiles, BIN)
+    /// The profile a login command runs as: `--profile`, which must be given
+    /// and configured. There is no default. artemis has had profiles from its
+    /// first sign-in.
+    fn profile(&self, cfg: &Config) -> Result<StoredProfile, CliError> {
+        let given = self.cli.profile.profile.as_deref();
+        require_profile(given, &cfg.profiles, BIN, EarlierSignIns::Never)
     }
 
-    /// For a command that needs no sign-in: `--profile` on its command line
-    /// is exit 2, and `ARTEMIS_PROFILE` is not read.
+    /// For a command that uses no one profile's sign-in: `--profile` is exit 2.
     fn no_profile(&self, command: &str) -> Result<(), CliError> {
-        if self.given.profile_flag {
-            return Err(CliError::Usage(format!(
-                "`{BIN} {command}` needs no sign-in and takes no --profile"
-            )));
-        }
-        Ok(())
+        refuse_profile(self.cli.profile.profile.as_deref(), BIN, command)
     }
 
     /// The profile, its settings and its stored session: exit 3 when it has
     /// not signed in.
-    fn signed_in(&self) -> Result<(ProfileName, LoginSettings, Session), CliError> {
+    fn signed_in(&self) -> Result<(StoredProfile, LoginSettings, Session), CliError> {
         let cfg = self.config()?;
-        let name = self.profile(&cfg)?;
-        let settings: LoginSettings = cfg.profiles.settings(&name)?;
-        let key = settings.key(&name).ok_or_else(|| session::not_signed_in(&name))?;
+        let profile = self.profile(&cfg)?;
+        let name = profile.name();
+        let settings: LoginSettings = cfg.profiles.settings(name)?;
+        let key = settings.key(&profile).ok_or_else(|| session::not_signed_in(name))?;
         let session = (self.env.sessions)()?.load(&key)?;
-        Ok((name, settings, session))
+        Ok((profile, settings, session))
     }
 }
 
@@ -137,10 +124,8 @@ pub fn main() {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
-    let matches = Cli::command().get_matches();
-    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-    let given = Given::of(&matches);
-    match run(&cli, given, &Env::for_binary()) {
+    let cli = Cli::parse();
+    match run(&cli, &Env::for_binary()) {
         Ok(0) => {}
         Ok(code) => std::process::exit(code),
         Err(e) => std::process::exit(output::fail(&e, cli.common.json)),
@@ -150,13 +135,13 @@ pub fn main() {
 /// One command. `Ok` carries the exit code of a command that already wrote
 /// its one document (an export that ended incomplete); `Err` is the error
 /// to report.
-pub fn run(cli: &Cli, given: Given, env: &Env) -> Result<i32, CliError> {
-    let ctx = Ctx {
-        cli,
-        given,
-        store: ConfigStore::new(BIN).with_override(cli.config.clone()),
-        env,
+pub fn run(cli: &Cli, env: &Env) -> Result<i32, CliError> {
+    let store = ConfigStore::new(BIN).with_override(cli.config.clone());
+    let store = match &env.lock_dir {
+        Some(dir) => store.with_lock_dir(dir),
+        None => store,
     };
+    let ctx = Ctx { cli, store, env };
     if let Command::Auth(AuthCmd::Key(args)) = &cli.command {
         ctx.no_profile("auth key")?;
         return (env.sessions)()?.check_key(args, ctx.json());
@@ -173,12 +158,14 @@ fn dispatch(ctx: &Ctx) -> Result<(), CliError> {
     match &cli.command {
         Command::Auth(AuthCmd::Reset { force }) => {
             ctx.no_profile("auth reset")?;
-            auth::reset(*force, cli.common.interactive(), ctx.env, ctx.json(), cli.common.quiet)
+            let interactive = cli.common.interactive();
+            let load = || configured(&ctx.store);
+            auth::reset(*force, interactive, ctx.json(), cli.common.quiet, ctx.env, load)
         }
         Command::Auth(cmd) => auth_cmd(ctx, cmd),
         Command::Profiles(cmd) => {
             ctx.no_profile("profiles")?;
-            profiles_cmd(ctx, cmd)
+            run_without_adopt(cmd, &Host::new(ctx), &cli.common)
         }
         Command::Orgs(cmd) => {
             ctx.no_profile("orgs")?;
@@ -241,21 +228,12 @@ fn dispatch(ctx: &Ctx) -> Result<(), CliError> {
 fn auth_cmd(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), CliError> {
     let quiet = ctx.cli.common.quiet;
     let cfg = ctx.config()?;
-    let name = ctx.profile(&cfg)?;
-    let settings: LoginSettings = cfg.profiles.settings(&name)?;
+    let profile = ctx.profile(&cfg)?;
+    let settings: LoginSettings = cfg.profiles.settings(profile.name())?;
     match cmd {
-        AuthCmd::Login(args) => {
-            let done = auth::login(args, &name, &settings, ctx.env, ctx.json(), quiet)?;
-            // Reloaded: the sign-in may have taken minutes in a browser.
-            let mut cfg = ctx.config()?;
-            if cfg.profiles.contains(&name) {
-                cfg.profiles.set_settings(&name, &done.settings)?;
-                ctx.store.save(&cfg)?;
-            }
-            Ok(())
-        }
-        AuthCmd::Status { check } => auth::status(&name, &settings, *check, ctx.env, ctx.json(), quiet),
-        AuthCmd::Logout => auth::logout(&name, &settings, ctx.env, ctx.json(), quiet),
+        AuthCmd::Login(args) => auth::login(args, &profile, &settings, &ctx.store, ctx.env, ctx.json(), quiet),
+        AuthCmd::Status { check } => auth::status(&profile, &settings, *check, ctx.env, ctx.json(), quiet),
+        AuthCmd::Logout => auth::logout(&profile, &ctx.store, ctx.env, ctx.json(), quiet),
         AuthCmd::Reset { .. } => unreachable!("run() handles auth reset"),
         AuthCmd::Key(_) => unreachable!("run() handles auth key"),
     }
@@ -263,80 +241,61 @@ fn auth_cmd(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), CliError> {
 
 // -------------------------------------------------------------- profiles
 
-/// `profiles list|add|remove`: the logins, by name, in the config.
-/// Removing one removes what artemis keeps for it first.
-fn profiles_cmd(ctx: &Ctx, cmd: &ProfilesCmd) -> Result<(), CliError> {
-    match cmd {
-        ProfilesCmd::List => {
-            let cfg = ctx.config()?;
-            let list = cfg.profiles.list();
-            if ctx.json() {
-                output::json(&serde_json::to_value(&list).unwrap_or_default());
-            } else if list.profiles.is_empty() {
-                ctx.note(&format!(
-                    "no profiles: `{BIN} profiles add <NAME>`, one per portal account"
-                ));
-            } else {
-                for p in &list.profiles {
-                    println!("{}", p.name);
-                }
-            }
-            Ok(())
+/// The profiles in the config as it is now.
+pub(crate) fn configured(store: &ConfigStore) -> Result<Profiles, CliError> {
+    Ok(store.load::<Config>()?.profiles)
+}
+
+/// What artemis keeps for a profile beside its config entry, which holds its
+/// settings: the vault entry and the browser profile, under its storage name.
+struct Host<'a> {
+    ctx: &'a Ctx<'a>,
+    /// Opened once: `profiles leftovers --remove` lists and then deletes, and
+    /// the vault key read for the one serves the other.
+    sessions: OnceCell<SessionStore>,
+}
+
+impl<'a> Host<'a> {
+    fn new(ctx: &'a Ctx<'a>) -> Host<'a> {
+        Host {
+            ctx,
+            sessions: OnceCell::new(),
         }
-        ProfilesCmd::Add { name } => {
-            let name = ProfileName::parse(name)?;
-            let mut cfg = ctx.config()?;
-            let added = cfg.profiles.add(name.clone());
-            if added {
-                ctx.store.save(&cfg)?;
-            }
-            output::emit(
-                ctx.json(),
-                "profile-add",
-                json!({ "profile": name.as_str(), "added": added }),
-                |_| {
-                    ctx.note(&if added {
-                        format!("added profile {name}; sign in with `{BIN} auth login --browser --profile {name} --portal <PORTAL>`")
-                    } else {
-                        format!("profile {name} is already configured")
-                    })
-                },
-            );
-            Ok(())
+    }
+
+    fn sessions(&self) -> Result<&SessionStore, CliError> {
+        if self.sessions.get().is_none() {
+            let _ = self.sessions.set((self.ctx.env.sessions)()?);
         }
-        ProfilesCmd::Remove { name, force } => {
-            let name = ProfileName::parse(name)?;
-            pk_cli_core::confirm::require_confirmable(*force, ctx.cli.common.interactive(), "remove a profile")?;
-            let cfg = ctx.config()?;
-            if !cfg.profiles.contains(&name) {
-                return Err(CliError::NotFound(format!("no profile `{name}`"))
-                    .with_remedy(format!("`{BIN} profiles list` shows the configured ones")));
-            }
-            pk_cli_core::confirm::confirm(
-                *force,
-                &format!("Remove profile {name}, its stored session and its browser profile?"),
-            )?;
-            let settings: LoginSettings = cfg.profiles.settings(&name)?;
-            let done = auth::forget_login(&name, &settings, false, ctx.env)?;
-            let mut cfg = ctx.config()?;
-            cfg.profiles.remove(&name);
-            ctx.store.save(&cfg)?;
-            let mut v = json!({ "profile": name.as_str(), "session_removed": done.session_removed });
-            if let Some(removed) = done.browser_profile_removed {
-                v["browser_profile_removed"] = removed.into();
-            }
-            output::emit(ctx.json(), "profile-remove", v, |_| {
-                ctx.note(&format!(
-                    "removed profile {name}: {}",
-                    if done.session_removed {
-                        "its session was removed"
-                    } else {
-                        "no session was stored"
-                    }
-                ))
-            });
+        Ok(self.sessions.get().expect("set above"))
+    }
+}
+
+impl ProfileHost for Host<'_> {
+    type Help = crate::cli::Help;
+    fn bin(&self) -> &str {
+        BIN
+    }
+    fn load(&self) -> Result<Profiles, CliError> {
+        configured(&self.ctx.store)
+    }
+    fn save(&self, profiles: &Profiles) -> Result<(), CliError> {
+        self.update(&mut |now| {
+            *now = profiles.clone();
             Ok(())
-        }
+        })
+    }
+    fn update(&self, change: Change<'_>) -> Result<(), CliError> {
+        update_in(&self.ctx.store, |cfg: &mut Config| &mut cfg.profiles, change)
+    }
+    fn remove_data(&self, gone: &StoredProfile, drop_entry: DropEntry<'_>) -> Result<(), CliError> {
+        auth::remove_login(self.sessions()?, gone, &self.ctx.store, self.ctx.env, drop_entry)
+    }
+    fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
+        auth::leftovers(self.sessions()?, self.ctx.env, args, found)
+    }
+    fn remove_leftover(&self, left: &Leftover) -> Result<(), CliError> {
+        auth::remove_leftover(self.sessions()?, self.ctx.env, left)
     }
 }
 
@@ -370,7 +329,7 @@ fn orgs_cmd(ctx: &Ctx, cmd: &OrgsCmd) -> Result<(), CliError> {
             }
             if orgs.is_empty() && !ctx.json() {
                 ctx.note(&format!(
-                    "no portal yet: a profile's first `{BIN} auth login --portal <PORTAL>` adds it"
+                    "no portal yet: a profile's first `{BIN} auth login --browser --profile <NAME> --portal <PORTAL>` adds it"
                 ));
                 return Ok(());
             }
@@ -401,9 +360,11 @@ fn orgs_cmd(ctx: &Ctx, cmd: &OrgsCmd) -> Result<(), CliError> {
 
 // -------------------------------------------------------------- patients
 
-fn patient_context(name: &ProfileName, settings: &LoginSettings, s: &Session) -> Result<PatientContext, CliError> {
+fn patient_context(profile: &StoredProfile, settings: &LoginSettings, s: &Session) -> Result<PatientContext, CliError> {
     let org = organization(&s.portal, settings.clinic.as_deref())?;
-    let key = settings.key(name).ok_or_else(|| session::not_signed_in(name))?;
+    let key = settings
+        .key(profile)
+        .ok_or_else(|| session::not_signed_in(profile.name()))?;
     Ok(PatientContext {
         id: s
             .patient_id
@@ -423,8 +384,8 @@ fn patient_context(name: &ProfileName, settings: &LoginSettings, s: &Session) ->
 /// `patients list`: the profile's one patient, from the stored session. No
 /// request.
 fn patients(ctx: &Ctx) -> Result<(), CliError> {
-    let (name, settings, s) = ctx.signed_in()?;
-    let p = patient_context(&name, &settings, &s)?;
+    let (profile, settings, s) = ctx.signed_in()?;
+    let p = patient_context(&profile, &settings, &s)?;
     if ctx.json() {
         pk_med_records::patient_list(vec![p]).emit(true);
     } else {
@@ -517,8 +478,9 @@ fn incomplete_exit(trailer: &Trailer) -> i32 {
 
 fn export(ctx: &Ctx, args: &ExportArgs) -> Result<i32, CliError> {
     let since = args.since.as_deref().map(iso).transpose()?;
-    let (name, settings, s) = ctx.signed_in()?;
-    let patient = patient_context(&name, &settings, &s)?;
+    let (profile, settings, s) = ctx.signed_in()?;
+    let name = profile.name();
+    let patient = patient_context(&profile, &settings, &s)?;
     if let Some(want) = &args.patient {
         if want != &patient.id && Some(want) != patient.label.as_ref() {
             return Err(CliError::NotFound(format!(
@@ -906,18 +868,6 @@ mod tests {
         }
         assert_eq!(rows[0]["date"], "");
         assert_eq!(rows[1]["date"], "2025-01-02");
-    }
-
-    fn parse(args: &[&str]) -> (Cli, Given) {
-        let m = Cli::command().try_get_matches_from(args).unwrap();
-        (Cli::from_arg_matches(&m).unwrap(), Given::of(&m))
-    }
-
-    #[test]
-    fn a_profile_flag_is_seen_wherever_it_is_given() {
-        assert!(parse(&["artemis", "--profile", "adult1", "info"]).1.profile_flag);
-        assert!(parse(&["artemis", "info", "--profile", "adult1"]).1.profile_flag);
-        assert!(!parse(&["artemis", "info"]).1.profile_flag);
     }
 
     #[test]
