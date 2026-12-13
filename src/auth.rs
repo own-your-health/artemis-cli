@@ -469,9 +469,13 @@ pub fn status(
     quiet: bool,
 ) -> Result<(), CliError> {
     let profile = stored_profile.name();
+    let mut say: Box<dyn Write> = match quiet {
+        true => Box::new(std::io::sink()),
+        false => Box::new(std::io::stderr()),
+    };
     let (stored, session) = match settings.key(stored_profile) {
         None => (false, None),
-        Some(key) => held_by(&(env.sessions)()?, &key, &mut std::io::stderr())?,
+        Some(key) => held_by(&(env.sessions)()?, &key, &mut *say)?,
     };
     let valid = match (&session, check) {
         (Some(s), true) => match Api::new(&s.portal)?.read(&s.auth(), portal::PREFERENCE, &json!({})) {
@@ -499,7 +503,9 @@ pub fn status(
     } else {
         match pk_cli_browser::named_profile_exists(BIN, stored_profile.storage()) {
             Ok(kept) => status.browser_profile = Some(kept),
-            Err(e) => eprintln!("warning: {e}"),
+            Err(e) => {
+                let _ = writeln!(say, "warning: {e}");
+            }
         }
     }
     if json {
