@@ -775,16 +775,37 @@ pub fn reset(
     if !force {
         pk_cli_core::confirm::confirm(force, &reset_question(&store, load))?;
     }
-    let removed = store.clear()?;
+    let v = reset_done(&store)?;
     if json {
-        output::json(&json!({ "schema": "auth-reset/v1", "sessions_removed": removed }));
+        output::json(&v);
     } else if !quiet {
-        eprintln!(
-            "reset: {removed} stored session(s) and the vault's key removed, and the portal was not told; sign in \
-             again with `artemis auth login --browser --profile <NAME>`"
-        );
+        eprintln!("{}", reset_text(&v));
     }
     Ok(())
+}
+
+/// The reset itself, once asked, and its `auth-reset/v1` document: the
+/// family's (cli-common DESIGN §2.5), `entries_removed` and
+/// `ended_at_provider`. `sessions_removed` is v0.2's name for the count,
+/// deprecated, and goes at the next minor.
+pub fn reset_done(store: &SessionStore) -> Result<Value, CliError> {
+    let removed = store.clear()?;
+    Ok(json!({
+        "schema": "auth-reset/v1",
+        "entries_removed": removed,
+        "sessions_removed": removed,
+        "ended_at_provider": false,
+        "remedy": "sign in again: `artemis auth login --browser --profile <NAME>`",
+    }))
+}
+
+/// What `auth reset` says on stderr without `--json`.
+pub fn reset_text(v: &Value) -> String {
+    format!(
+        "reset: {} stored session(s) and the vault's key removed, and the portal was not told; {}",
+        v["entries_removed"],
+        v["remedy"].as_str().unwrap_or_default()
+    )
 }
 
 #[cfg(test)]
