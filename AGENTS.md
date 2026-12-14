@@ -18,7 +18,7 @@ owns the records stream, the export file and the profile's DTOs. Every
 |---|---|
 | `src/cli.rs` | the clap tree |
 | `src/app.rs` | the commands, argument checks, output; `Env` (where sessions are kept, and whether the run is hermetic) and `run`, which the in-process tests call |
-| `src/auth.rs` | `auth login` (the portal's own page in Chrome, its session read from the tab), the token's claims, `status`, `logout`, `reset`; `LoginSettings`, the profile's portal, clinic and label in config |
+| `src/auth.rs` | `auth login` (the portal's own page in Chrome, its session read from the tab), the token's claims, `status`, `logout`, `reset` (`reset_done`, `auth-reset/v1`'s shared fields); `LoginSettings`, the profile's portal, clinic and label in config |
 | `src/session.rs` | `SessionStore`: a profile's session in the vault, keyed `<storage name>/<portal>/<patient>`; the only code that knows where it lives |
 | `src/portal.rs` | the portal: `PortalAddress`, `probe` (the front page), `Api` (reads, downloads), `READS` and `check_read`, and how answers map to exit codes |
 | `src/model.rs` | the portal's answers, every field optional and lenient about its JSON type |
@@ -72,6 +72,9 @@ goes through `SessionStore::lock`, which is not re-entrant. `auth login`
 stops with nothing changed when `held` returns an error: the keychain did not
 give the key. `auth logout`, `profiles remove` and `auth reset` remove without
 reading an entry and need no key; removing a leftover reads the key first.
+A key read without a terminal ends after 60 seconds (exit 3, `key_not_read`):
+stop calling the command and tell the owner, since each run raises another
+dialog.
 
 A session is one vault entry (`pk_cli_auth::vault::Vault::for_binary`: one
 keychain item, `vault-key` in `piekstra.artemis`, and an encrypted file per

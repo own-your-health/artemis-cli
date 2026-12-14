@@ -47,9 +47,13 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
 - `profiles leftovers` lists what is kept under a storage name that no profile
   in the config has, and `--remove` deletes it after asking.
 - A keychain dialog that is denied stops `auth login` before the window opens,
-  with nothing changed. While it is open, the command waits.
+  with nothing changed. While it is open, the command waits at a terminal;
+  without one, it ends after 60 seconds with exit 3 (`key_not_read`), and
+  `ARTEMIS_KEYCHAIN_WAIT` sets another wait.
 - The config file holds the profile names, their storage names, and each one's
-  portal, clinic name and label.
+  portal, clinic name and label. The first storage name written to it leaves a
+  copy of the file as it was beside it, `config.json.before-storage-names`
+  (owner-only), for going back to a release before.
 
 ## What artemis never does
 

@@ -98,7 +98,8 @@ it is exit 2).
 | `documents list` / `download` | `document-list/v1` / `document-download/v1`, `document-download-batch/v1` |
 | `orgs list` / `show` | `org-list/v1` |
 | `api` | `api-response/v1`: the portal's answer as it gives it |
-| `auth login` / `status` / `logout` / `reset` | `auth-login/v1` / `auth-status/v1` / `auth-logout/v1` / `auth-reset/v1` |
+| `auth login` / `status` / `logout` | `auth-login/v1` / `auth-status/v1` / `auth-logout/v1` |
+| `auth reset [--force]` | `auth-reset/v1`, the family's: `entries_removed`, and `sessions_removed`, the same count, deprecated: it goes at the next minor version; `ended_at_provider: false`, since the portal is not told; `remedy`, the command that signs in again |
 | `auth key` | `auth-key/v1`: whether the keychain gave the vault's key, whether it asked, and the grant |
 | `profiles list` / `add`, `rename`, `remove` | `profile-list/v1` / `profile-change/v1` |
 | `profiles leftovers` / `--remove` | `profile-leftovers/v1` / `profile-leftover-removed/v1` |
@@ -107,17 +108,25 @@ it is exit 2).
 | Exit code | When |
 | --- | --- |
 | 0 | ok |
-| 1 | other errors. From the keychain: the vault's key is lost (`artemis auth reset`), what is stored does not read (`artemis auth logout`), or the key was not given: its dialog was denied, or the keychain is locked with nobody to ask (`error.reason` is `key_not_read`; nothing is lost, so run the command again and allow it). While the dialog is open the command waits |
+| 1 | other errors. From the keychain: the vault's key is lost (`artemis auth reset`), what is stored does not read (`artemis auth logout`), or the key was not given at a terminal: its dialog was denied there, or the keychain is locked; nothing is lost, so run the command again and allow it. While the dialog is open the command waits |
 | 2 | usage |
-| 3 | not signed in, or the session has ended: sign in again. Also `profiles leftovers --no-dialog` when a dialog is needed, and when its `--wait` ran out (`error.reason` is `key_not_read`) |
+| 3 | not signed in, or the session has ended: sign in again. Also the vault's key not given with nobody to answer: a read without a terminal that waited 60 seconds for its dialog (`ARTEMIS_KEYCHAIN_WAIT` sets another wait in seconds, `0` for none; do not run it again at once, since each run raises another dialog: answer it, or run `artemis auth key` at the screen), `profiles leftovers` with `--no-dialog` or `--wait`, and `auth key` whenever it did not get the key (a denied dialog, `--no-dialog` when one is needed, `--wait` ran out) |
 | 4 | not found: a host that is not an Artemis portal, a document id the portal does not list |
 | 5 | the portal's answer could not be read or it failed; the keychain is out of reach (`error.reason` is `keychain_unreachable`: the process outlived its login session, or runs with another HOME); or another artemis held the session lock for too long. After that last one `auth logout` has deleted the session: run it again to finish |
 | 6 | a destructive command (`auth reset`, `profiles remove`, `profiles leftovers --remove`) without a terminal to ask on and without `--force` |
 
-`auth key` uses 3 for the keychain: a dialog needed under `--no-dialog`, a
-read refused, or `--wait` run out. It uses 1 for a missing or unreadable vault
-key or another keychain failure, and 2 for `--no-dialog` where the platform
-cannot read without one (Linux).
+A key that was not given has `error.reason` `key_not_read`, whatever the exit
+code: exit 1 at a terminal, exit 3 without one past its wait, and exit 3 from
+`auth key` always (cli-common's `auth key` contract, DESIGN.md §1.4). A script
+that must tell "allow the keychain's dialog" from "sign in again" reads
+`error.reason`. `auth key` uses 1 for a missing or unreadable vault key or
+another keychain failure, and 2 for `--no-dialog` where the platform cannot
+read without one (Linux).
+
+`records export --ndjson` that fails before its stream begins prints the error
+line, then its `--json` error document as the last line of stderr, so medrec
+reads why; stdout stays empty. `--ndjson` with `--json` is refused (exit 2),
+with its document on stdout as `--json` asks, since no stream begins.
 
 ## Signing in
 
@@ -160,6 +169,25 @@ that has a session stays until `auth logout`: the label is part of the entry's
 name.
 
 ## Upgrading
+
+### To v0.3.0
+
+Nothing to do for sign-ins. Scripts change where they relied on one of these:
+
+- `auth-reset/v1` counts what went as `entries_removed`, with
+  `ended_at_provider: false` and a `remedy`. `sessions_removed`, the same count,
+  is still there and deprecated: it goes at the next minor version.
+- A command that nobody watches no longer waits for ever for the keychain:
+  without a terminal it ends after 60 seconds with exit 3 (`key_not_read`).
+  `ARTEMIS_KEYCHAIN_WAIT` sets another wait in seconds, `0` for none. At a terminal
+  nothing changes.
+- A missing, unknown or malformed `--profile` has a reason in the JSON error:
+  `profile_required`, `profile_unknown`, `profile_invalid`. Exit 2, as before.
+- `records export --ndjson` without `--json` that fails before its stream begins
+  ends stderr with its error document.
+
+Going back to v0.2.0 needs nothing: the config and the vault are as v0.2.0 left
+them.
 
 ### To v0.2.0
 
